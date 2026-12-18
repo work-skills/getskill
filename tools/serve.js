@@ -1,11 +1,11 @@
 // GetSkill 本地预览服务器（仅开发用，不参与部署）
-// 用法: node tools/serve.js  → http://localhost:8099
+// 用法: node tools/serve.js  → http://localhost
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const port = process.env.PORT || 8099;
+const port = process.env.PORT || 80;
 const mime = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
