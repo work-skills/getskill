@@ -33,7 +33,24 @@ import type {
 export { normalizeSkillIndexKey } from './state';
 
 /**
- * H7：重定向目标同样必须满足与索引源的同源策略，
+ * 下载/重定向的可信来源判定：完全同源，或索引站点的子域名
+ * （如 getskill.bot 的包存储子域 zip.getskill.bot）。
+ * 子域名必须协议与端口一致，防 HTTPS→HTTP 降级或换端口绕过；
+ * 以 `.` 为边界匹配后缀，防 evilindex.example.com 之类的形似域名。
+ */
+function isTrustedPackageOrigin(target: URL, base: URL): boolean {
+    if (target.origin === base.origin) {
+        return true;
+    }
+    return (
+        target.protocol === base.protocol &&
+        target.port === base.port &&
+        target.hostname.endsWith(`.${base.hostname}`)
+    );
+}
+
+/**
+ * H7：重定向目标同样必须满足与索引源的同源策略（含可信子域名），
  * 防止恶意/被篡改的服务器用 302 跳转绕过 assertPackageUrlAllowed 的跨域拒绝。
  * GETSKILL_ALLOW_CROSS_ORIGIN=1 时与直连下载一样放行。
  */
@@ -41,13 +58,51 @@ function assertRedirectOriginAllowed(newUrl: string): void {
     const target = new URL(newUrl);
     const base = new URL(getBaseUrl());
     if (
-        target.origin !== base.origin &&
+        !isTrustedPackageOrigin(target, base) &&
         process.env.GETSKILL_ALLOW_CROSS_ORIGIN !== '1'
     ) {
         throw new Error(
             `Refusing cross-origin redirect (${target.origin}, index origin ${base.origin}); set GETSKILL_ALLOW_CROSS_ORIGIN=1 to allow`
         );
     }
+}
+
+/**
+ * CLI 专用 User-Agent：getskill.bot 的下载统计据此把 CLI 安装识别为 cli 来源
+ * （区别于浏览器 web 与 Agent/脚本 agent）。版本取自 package.json（dist 与 tsx 两种布局）。
+ */
+let cliUserAgentCache: string | null = null;
+function getCliUserAgent(): string {
+    if (cliUserAgentCache) {
+        return cliUserAgentCache;
+    }
+    let version = '0';
+    const candidatePaths = [
+        path.join(__dirname, 'package.json'),
+        path.resolve(__dirname, '..', 'package.json'),
+        path.resolve(__dirname, '..', '..', 'package.json')
+    ];
+    for (const packageJsonPath of candidatePaths) {
+        try {
+            if (!fs.existsSync(packageJsonPath)) {
+                continue;
+            }
+            const pkg = JSON.parse(
+                fs.readFileSync(packageJsonPath, 'utf8')
+            ) as {
+                name?: string;
+                version?: string;
+            };
+            if (pkg.name === '@workskills/getskill' && pkg.version) {
+                version = pkg.version;
+                break;
+            }
+        } catch {
+            // 读取失败不阻塞网络请求，退回 version 0
+        }
+    }
+    cliUserAgentCache = `getskill-cli/${version} (+https://getskill.bot)`;
+    return cliUserAgentCache;
 }
 
 export function request(
@@ -77,7 +132,10 @@ export function request(
             port: urlObj.port,
             path: urlObj.pathname + urlObj.search,
             method: options.method || 'GET',
-            headers: options.headers || {},
+            headers: {
+                'user-agent': getCliUserAgent(),
+                ...(options.headers || {})
+            },
             timeout: options.timeout || getRequestTimeoutMs()
         };
 
@@ -240,6 +298,7 @@ export function downloadFile(
             port: urlObj.port,
             path: urlObj.pathname + urlObj.search,
             method: 'GET',
+            headers: { 'user-agent': getCliUserAgent() },
             timeout: getRequestTimeoutMs()
         };
 
@@ -375,8 +434,17 @@ export function downloadFile(
     });
 }
 
+/** 旧式固定索引路径：仅用于无 manifest.json 的旧式源；有 manifest 的站点使用其声明的版本化路径（/v/<hash>/skills.json）。 */
 export function getSkillsIndexUrl(): string {
     return `${getBaseUrl()}/data/skills.json`;
+}
+
+/** 最近一次 fetchSkillsIndex 实际使用的索引地址（尚未抓取过时为 null）。 */
+let lastResolvedIndexUrl: string | null = null;
+
+/** 展示用实际索引地址（帮助/搜索无结果指引）：优先 manifest 解析出的版本化路径，尚未抓取时回退旧式固定路径。 */
+export function getResolvedSkillsIndexUrl(): string {
+    return lastResolvedIndexUrl ?? getSkillsIndexUrl();
 }
 
 export function getSkillPackageUrl(entry: SkillIndexEntry): string {
@@ -394,7 +462,7 @@ export function getSkillPackageUrl(entry: SkillIndexEntry): string {
 
 /**
  * H6：下载前的地址策略校验。
- * - 技能包地址与索引源不同源时默认拒绝（GETSKILL_ALLOW_CROSS_ORIGIN=1 可放行）；
+ * - 技能包地址与索引源不同源（且非其子域名）时默认拒绝（GETSKILL_ALLOW_CROSS_ORIGIN=1 可放行）；
  * - 非本机回环地址的明文 HTTP 下载给出告警。
  * search/show 仅展示 URL 不受影响，只有真正下载时调用。
  */
@@ -403,17 +471,20 @@ export function assertPackageUrlAllowed(url: string): void {
     try {
         target = new URL(url);
     } catch {
-        throw new GetSkillError('NETWORK_ERROR', `技能包地址无效: ${url}`);
+        throw new GetSkillError(
+            'NETWORK_ERROR',
+            `Invalid skill package URL: ${url}`
+        );
     }
 
     const base = new URL(getBaseUrl());
     if (
-        target.origin !== base.origin &&
+        !isTrustedPackageOrigin(target, base) &&
         process.env.GETSKILL_ALLOW_CROSS_ORIGIN !== '1'
     ) {
         throw new GetSkillError(
             'NETWORK_ERROR',
-            `技能包地址跨域（${target.origin}，索引源为 ${base.origin}），默认拒绝下载。如信任该来源，请设置 GETSKILL_ALLOW_CROSS_ORIGIN=1 后重试`
+            `Skill package URL is cross-origin (${target.origin}, index source is ${base.origin}); download refused by default. If you trust this source, set GETSKILL_ALLOW_CROSS_ORIGIN=1 and retry`
         );
     }
 
@@ -422,7 +493,7 @@ export function assertPackageUrlAllowed(url: string): void {
         !['localhost', '127.0.0.1', '::1', '[::1]'].includes(target.hostname)
     ) {
         logger.warn(
-            `技能包将通过明文 HTTP 下载 (${target.origin})，内容可能被中间人篡改；建议使用 HTTPS 索引源`
+            `The skill package will be downloaded over plain HTTP (${target.origin}); content could be tampered with in transit. Prefer an HTTPS index source`
         );
     }
 }
@@ -430,7 +501,10 @@ export function assertPackageUrlAllowed(url: string): void {
 interface CachedSkillsIndex {
     baseUrl: string;
     fetchedAt: string;
-    /** 下载时站点 manifest.json 的内容哈希；旧版缓存或无 manifest 的源为 null。 */
+    /**
+     * 下载时站点 manifest.json 的内容哈希；无 manifest 的源为 null。
+     * 新版存于独立的 skills-hash.json；旧版 skills-index.json 内嵌此字段（只读兼容）。
+     */
     hash: string | null;
     skills: SkillIndexEntry[];
 }
@@ -438,19 +512,29 @@ interface CachedSkillsIndex {
 /** 本进程内是否已下载过索引（仅无 manifest 的旧式源使用），避免 update --all 逐个技能重复强制刷新。 */
 let indexDownloadedInProcess = false;
 
+/** 全量索引数据缓存文件（内容为站点 skills.json 的 skills 数组）。 */
 export function getSkillsIndexCacheFilePath(): string {
+    return path.join(getSkillsCacheDirectory(), 'skills.json');
+}
+
+/** 索引哈希记录文件：存储 skills.json 对应的站点 manifest 哈希。 */
+export function getSkillsIndexHashFilePath(): string {
+    return path.join(getSkillsCacheDirectory(), 'skills-hash.json');
+}
+
+/** 旧版（哈希内嵌）的索引缓存文件：只读兼容，新写入成功后删除。 */
+function getLegacySkillsIndexCacheFilePath(): string {
     return path.join(getSkillsCacheDirectory(), 'skills-index.json');
 }
 
-function readSkillsIndexCache(): CachedSkillsIndex | null {
-    const cacheFile = getSkillsIndexCacheFilePath();
-    if (!fs.existsSync(cacheFile)) {
+function parseIndexCacheFile(file: string): CachedSkillsIndex | null {
+    if (!fs.existsSync(file)) {
         return null;
     }
 
     try {
         const parsed = JSON.parse(
-            fs.readFileSync(cacheFile, 'utf8')
+            fs.readFileSync(file, 'utf8')
         ) as Partial<CachedSkillsIndex>;
 
         if (
@@ -474,26 +558,72 @@ function readSkillsIndexCache(): CachedSkillsIndex | null {
     }
 }
 
+/** 读取 skills-hash.json 中的哈希记录（baseUrl 不匹配或文件无效时视为无哈希）。 */
+function readSkillsIndexHash(): string | null {
+    const hashFile = getSkillsIndexHashFilePath();
+    if (!fs.existsSync(hashFile)) {
+        return null;
+    }
+
+    try {
+        const parsed = JSON.parse(fs.readFileSync(hashFile, 'utf8')) as {
+            baseUrl?: unknown;
+            hash?: unknown;
+        };
+        if (
+            !parsed ||
+            parsed.baseUrl !== getBaseUrl() ||
+            typeof parsed.hash !== 'string' ||
+            !parsed.hash.trim()
+        ) {
+            return null;
+        }
+        return parsed.hash;
+    } catch {
+        return null;
+    }
+}
+
+function readSkillsIndexCache(): CachedSkillsIndex | null {
+    const cache = parseIndexCacheFile(getSkillsIndexCacheFilePath());
+    if (cache) {
+        return { ...cache, hash: readSkillsIndexHash() };
+    }
+    // 兼容旧版 skills-index.json（哈希内嵌在缓存文件中）
+    return parseIndexCacheFile(getLegacySkillsIndexCacheFilePath());
+}
+
 function writeSkillsIndexCache(
     skills: SkillIndexEntry[],
     hash: string | null
 ): void {
     try {
         const cacheFile = getSkillsIndexCacheFilePath();
+        const hashFile = getSkillsIndexHashFilePath();
         ensureDirectoryExists(path.dirname(cacheFile));
-        const payload: CachedSkillsIndex = {
-            baseUrl: getBaseUrl(),
-            fetchedAt: new Date().toISOString(),
-            hash,
-            skills
-        };
+        const fetchedAt = new Date().toISOString();
         // 原子写：先写临时文件再 rename，避免并发读到半截 JSON
-        const tempFile = `${cacheFile}.tmp-${process.pid}`;
-        fs.writeFileSync(tempFile, JSON.stringify(payload, null, 2), 'utf8');
-        fs.renameSync(tempFile, cacheFile);
+        const writeAtomic = (file: string, payload: unknown): void => {
+            const tempFile = `${file}.tmp-${process.pid}`;
+            fs.writeFileSync(
+                tempFile,
+                JSON.stringify(payload, null, 2),
+                'utf8'
+            );
+            fs.renameSync(tempFile, file);
+        };
+        writeAtomic(cacheFile, { baseUrl: getBaseUrl(), fetchedAt, skills });
+        writeAtomic(hashFile, { baseUrl: getBaseUrl(), fetchedAt, hash });
+        // 迁移：新文件写入成功后清理旧版 skills-index.json，避免新旧并存
+        const legacyFile = getLegacySkillsIndexCacheFilePath();
+        if (fs.existsSync(legacyFile)) {
+            fs.rmSync(legacyFile, { force: true });
+        }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`技能索引缓存写入失败（不影响本次结果）: ${message}`);
+        logger.warn(
+            `Failed to write the skills index cache (this does not affect the current result): ${message}`
+        );
     }
 }
 
@@ -540,16 +670,22 @@ export function readCachedIndexEntries(): SkillIndexEntry[] | null {
 /** 删除本地索引缓存并重置进程内刷新标记（clean / 测试使用）。 */
 export function clearSkillsIndexCache(): void {
     indexDownloadedInProcess = false;
+    lastResolvedIndexUrl = null;
     lastIndexMeta = {
         fetched_at: null,
         source: 'none',
         stale: false,
         hash: null
     };
-    const cacheFile = getSkillsIndexCacheFilePath();
-    if (fs.existsSync(cacheFile)) {
-        fs.rmSync(cacheFile, { force: true });
-    }
+    [
+        getSkillsIndexCacheFilePath(),
+        getSkillsIndexHashFilePath(),
+        getLegacySkillsIndexCacheFilePath()
+    ].forEach((file) => {
+        if (fs.existsSync(file)) {
+            fs.rmSync(file, { force: true });
+        }
+    });
 }
 
 async function downloadSkillsIndex(
@@ -558,7 +694,17 @@ async function downloadSkillsIndex(
     const response = await request(url, { timeout: getRequestTimeoutMs() });
 
     if (!response.body || response.body.trim() === '') {
-        throw new Error('技能索引为空: 服务器返回空响应');
+        throw new Error(
+            'Skills index is empty: the server returned an empty response'
+        );
+    }
+
+    // 拒绝 SPA fallback / 错误页 HTML（如站点已不再提供该路径时返回的首页）
+    const head = response.body.trimStart().slice(0, 200).toLowerCase();
+    if (head.startsWith('<!doctype') || head.startsWith('<html')) {
+        throw new Error(
+            `Skills index endpoint returned HTML instead of JSON (${url}); the path does not exist on this site (SPA fallback)`
+        );
     }
 
     let parsed: SkillsIndexPayload;
@@ -566,11 +712,11 @@ async function downloadSkillsIndex(
         parsed = JSON.parse(response.body) as SkillsIndexPayload;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(`技能索引 JSON 解析失败: ${message}`);
+        throw new Error(`Failed to parse the skills index JSON: ${message}`);
     }
 
     if (!parsed || !Array.isArray(parsed.skills)) {
-        throw new Error('技能索引格式无效: 缺少 skills 数组');
+        throw new Error('Invalid skills index format: missing skills array');
     }
 
     return parsed.skills.filter(
@@ -663,8 +809,9 @@ export async function fetchSkillsIndex(
 
     if (manifest.kind === 'ok') {
         if (cache && cache.hash === manifest.hash) {
+            lastResolvedIndexUrl = resolveManifestIndexUrl(manifest.skillsPath);
             logger.debug(
-                `索引哈希一致 (${manifest.hash})，使用本地缓存: ${getSkillsIndexCacheFilePath()}`
+                `Index hash unchanged (${manifest.hash}); using local cache: ${getSkillsIndexCacheFilePath()}`
             );
             lastIndexMeta = {
                 fetched_at: cache.fetchedAt,
@@ -676,11 +823,11 @@ export async function fetchSkillsIndex(
         }
 
         try {
+            const indexUrl = resolveManifestIndexUrl(manifest.skillsPath);
             let skills: SkillIndexEntry[];
             try {
-                skills = await downloadSkillsIndex(
-                    resolveManifestIndexUrl(manifest.skillsPath)
-                );
+                skills = await downloadSkillsIndex(indexUrl);
+                lastResolvedIndexUrl = indexUrl;
             } catch (error) {
                 // 版本化路径不存在（404/410）时再尝试一次旧式固定路径；其他错误不重试
                 const message =
@@ -692,6 +839,7 @@ export async function fetchSkillsIndex(
                     throw error;
                 }
                 skills = await downloadSkillsIndex();
+                lastResolvedIndexUrl = getSkillsIndexUrl();
             }
             // --dry-run 预演承诺“不写任何文件”，只读模式下不落盘缓存
             if (options.noCacheWrite !== true) {
@@ -710,7 +858,7 @@ export async function fetchSkillsIndex(
                 const message =
                     error instanceof Error ? error.message : String(error);
                 logger.warn(
-                    `技能索引下载失败，回退到本地缓存 (${cache.fetchedAt}): ${message}`
+                    `Skills index download failed; falling back to local cache (${cache.fetchedAt}): ${message}`
                 );
                 lastIndexMeta = {
                     fetched_at: cache.fetchedAt,
@@ -729,7 +877,7 @@ export async function fetchSkillsIndex(
 
     if (manifest.kind === 'unreachable' && cache) {
         logger.warn(
-            `manifest.json 不可达，使用本地索引缓存 (${cache.fetchedAt})，内容可能非最新`
+            `manifest.json is unreachable; using the local index cache (${cache.fetchedAt}), which may be out of date`
         );
         lastIndexMeta = {
             fetched_at: cache.fetchedAt,
@@ -752,8 +900,9 @@ export async function fetchSkillsIndex(
         options.forceRefresh === true && !indexDownloadedInProcess;
 
     if (cache && cacheFresh && !mustRefresh) {
+        lastResolvedIndexUrl = getSkillsIndexUrl();
         logger.debug(
-            `使用本地技能索引缓存: ${getSkillsIndexCacheFilePath()} (${cache?.fetchedAt})`
+            `Using local skills index cache: ${getSkillsIndexCacheFilePath()} (${cache?.fetchedAt})`
         );
         lastIndexMeta = {
             fetched_at: cache.fetchedAt,
@@ -765,6 +914,7 @@ export async function fetchSkillsIndex(
     }
 
     try {
+        lastResolvedIndexUrl = getSkillsIndexUrl();
         const skills = await downloadSkillsIndex();
         // --dry-run 预演承诺“不写任何文件”，只读模式下不落盘缓存
         if (options.noCacheWrite !== true) {
@@ -783,7 +933,7 @@ export async function fetchSkillsIndex(
             const message =
                 error instanceof Error ? error.message : String(error);
             logger.warn(
-                `技能索引下载失败，回退到本地缓存 (${cache.fetchedAt}): ${message}`
+                `Skills index download failed; falling back to local cache (${cache.fetchedAt}): ${message}`
             );
             lastIndexMeta = {
                 fetched_at: cache.fetchedAt,
@@ -873,10 +1023,15 @@ export function mapIndexEntryToSearchSkill(
     };
 }
 
-export async function findSkillIndexEntry(
-    skillName: string,
-    options: FetchIndexOptions = {}
-): Promise<SkillIndexEntry | null> {
+/**
+ * 从给定索引条目中离线匹配技能（与 findSkillIndexEntry 同语义：
+ * 归一化 id/name 匹配，多个不同 id 时抛 AMBIGUOUS_SKILL）。
+ * 供已拉取索引的调用方（update --all / dry-run 预演）复用，避免重复网络探测。
+ */
+export function matchSkillIndexEntry(
+    entries: SkillIndexEntry[],
+    skillName: string
+): SkillIndexEntry | null {
     if (!skillName || typeof skillName !== 'string') {
         return null;
     }
@@ -886,7 +1041,6 @@ export async function findSkillIndexEntry(
         return null;
     }
 
-    const entries = await fetchSkillsIndex(options);
     const matches = entries.filter(
         (entry) =>
             normalizeSkillIndexKey(entry.id) === normalized ||
@@ -897,11 +1051,19 @@ export async function findSkillIndexEntry(
     if (distinctIds.length > 1) {
         throw new GetSkillError(
             'AMBIGUOUS_SKILL',
-            `技能名称 "${skillName}" 匹配到多个不同技能: ${distinctIds.join(', ')}。请使用完整的技能 id 重试`
+            `Skill name "${skillName}" matches multiple distinct skills: ${distinctIds.join(', ')}. Retry with the full skill id`
         );
     }
 
     return matches[0] || null;
+}
+
+export async function findSkillIndexEntry(
+    skillName: string,
+    options: FetchIndexOptions = {}
+): Promise<SkillIndexEntry | null> {
+    const entries = await fetchSkillsIndex(options);
+    return matchSkillIndexEntry(entries, skillName);
 }
 
 /**
@@ -909,9 +1071,16 @@ export async function findSkillIndexEntry(
  * 技能不存在或站点未提供该文件时返回 null，不抛异常。
  */
 export async function fetchSkillMarkdown(
-    skillName: string
+    skillName: string,
+    resolvedEntry?: SkillIndexEntry
 ): Promise<string | null> {
-    const entry = await findSkillIndexEntry(skillName);
+    // 调用方已解析 entry 时直接复用，避免 show 流程二次探测 manifest
+    let entry = resolvedEntry
+        ? matchSkillIndexEntry([resolvedEntry], skillName)
+        : null;
+    if (!entry) {
+        entry = await findSkillIndexEntry(skillName);
+    }
     if (!entry) {
         return null;
     }
@@ -941,7 +1110,10 @@ export async function searchSkillsPage(
     options: SearchOptions = {}
 ): Promise<SearchPage> {
     if (!keyword || typeof keyword !== 'string' || !keyword.trim()) {
-        throw new GetSkillError('INVALID_ARGS', '搜索失败: 关键词无效');
+        throw new GetSkillError(
+            'INVALID_ARGS',
+            'Search failed: invalid keyword'
+        );
     }
 
     const { page = 1, limit = 20 } = options;
@@ -996,15 +1168,17 @@ export async function searchSkillsPage(
         let friendly: string;
 
         if (message.includes('Host not found')) {
-            friendly = '搜索失败: 无法连接到服务器，请检查网络或 API 地址配置';
+            friendly =
+                'Search failed: cannot reach the server; check your network or the API URL configuration';
         } else if (message.includes('timeout')) {
-            friendly = '搜索失败: 请求超时，请稍后重试';
+            friendly = 'Search failed: request timed out; try again later';
         } else if (message.includes('Connection refused')) {
-            friendly = '搜索失败: 服务器拒绝连接，请检查 API 地址是否正确';
+            friendly =
+                'Search failed: connection refused; check that the API URL is correct';
         } else if (message.includes('status code')) {
-            friendly = `搜索失败: 服务器返回错误 (${message})`;
+            friendly = `Search failed: server returned an error (${message})`;
         } else {
-            friendly = `搜索失败: ${message}`;
+            friendly = `Search failed: ${message}`;
         }
 
         logger.error(friendly);

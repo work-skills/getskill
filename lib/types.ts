@@ -149,6 +149,8 @@ export interface DownloadOptions {
     force?: boolean;
     /** 显式刷新索引后再解析技能（install --refresh）；站点提供 manifest 时按哈希判断，哈希一致不重复下载。 */
     refresh?: boolean;
+    /** 调用方已解析的索引条目（如 update --all 批量拉取索引后透传），名称匹配时跳过重复的索引解析/manifest 探测。 */
+    entry?: SkillIndexEntry;
 }
 
 export interface UpdateAllOptions {

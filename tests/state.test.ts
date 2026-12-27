@@ -56,7 +56,7 @@ describe('state helpers', () => {
     it('rejects git urls in cli arguments', () => {
         expect(() =>
             normalizeCliSkillArgument('https://example.com/repo.git')
-        ).toThrow(/技能名称/);
+        ).toThrow(/skill name/);
         expect(() => normalizeCliSkillArgument('demo-tool.git')).toThrow(
             /Git URL/
         );
@@ -189,7 +189,7 @@ describe('uninstall safety (S1/S2/S3)', () => {
             fs.writeFileSync(path.join(manualDir, 'SKILL.md'), '# manual');
 
             expect(() => removeInstalledSkill('manual-skill')).toThrow(
-                /不由 getskill 管理/
+                /not managed by getskill/
             );
             expect(fs.existsSync(manualDir)).toBe(true);
 
@@ -293,8 +293,12 @@ describe('uninstall safety (S1/S2/S3)', () => {
     it('rejects traversal names before touching the filesystem (S1)', () => {
         const { home } = useTempEnv();
         try {
-            expect(() => removeInstalledSkill('..')).toThrow(/不安全/);
-            expect(() => getInstalledSkillInfo('..')).toThrow(/不安全/);
+            expect(() => removeInstalledSkill('..')).toThrow(
+                /Unsafe skill name/
+            );
+            expect(() => getInstalledSkillInfo('..')).toThrow(
+                /Unsafe skill name/
+            );
         } finally {
             restoreEnv(home);
         }

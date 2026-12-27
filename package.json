@@ -1,7 +1,7 @@
 {
     "name": "@workskills/getskill",
-    "description": "A skill management CLI for any AI agent (Claude Code, OpenClaw, Codex, Cursor, or a custom skills directory) that searches, installs, and updates skill files from the getskill.work registry",
-    "version": "3.4.0",
+    "description": "A skill management CLI for any AI agent (Claude Code, OpenClaw, Codex, Cursor, or a custom skills directory) that searches, installs, and updates skill files from the getskill.bot registry",
+    "version": "3.8.0",
     "main": "dist/main.js",
     "types": "dist/main.d.ts",
     "bin": {
@@ -31,15 +31,18 @@
     "bugs": {
         "url": "https://github.com/work-skills/getskill/issues"
     },
-    "homepage": "https://github.com/work-skills/getskill#readme",
+    "homepage": "https://getskill.bot",
     "keywords": [
         "agent",
         "agents",
         "agent-skills",
+        "claude-skills",
         "openclaw",
         "workskills",
         "skill",
         "skills",
+        "skill-registry",
+        "skill-store",
         "search",
         "install",
         "update",
@@ -48,12 +51,17 @@
         "claude-code",
         "codex",
         "cursor",
+        "gemini-cli",
+        "copilot-cli",
+        "qwen-code",
+        "opencode",
         "ai",
-        "automation"
+        "automation",
+        "markdown"
     ],
     "author": {
-        "name": "workskills.store",
-        "url": "https://workskills.store"
+        "name": "getskill.bot",
+        "url": "https://getskill.bot"
     },
     "license": "MIT",
     "engines": {
@@ -69,6 +77,7 @@
         "dist/main.d.ts",
         "dist/lib/",
         "README.md",
+        "README.zh-CN.md",
         "EXAMPLES.md",
         "LICENSE"
     ],

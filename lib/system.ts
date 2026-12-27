@@ -50,7 +50,7 @@ function splitCommand(command: string): string[] {
     }
 
     if (quote) {
-        throw new Error(`命令引号未正确关闭: ${command}`);
+        throw new Error(`Unclosed quote in command: ${command}`);
     }
 
     if (current) {
@@ -76,7 +76,7 @@ export function executeCommand(
         const [file, ...args] = parts;
 
         if (!file) {
-            reject(new Error('命令不能为空'));
+            reject(new Error('Command must not be empty'));
             return;
         }
 
@@ -110,7 +110,9 @@ export function executeCommand(
             }
             settled = true;
             child.kill('SIGTERM');
-            reject(new Error(`命令执行超时 (${timeoutMs}ms): ${command}`));
+            reject(
+                new Error(`Command timed out after ${timeoutMs}ms: ${command}`)
+            );
         }, timeoutMs);
 
         const finish = (fn: () => void): void => {
@@ -139,7 +141,9 @@ export function executeCommand(
         });
 
         child.on('error', (error) => {
-            finish(() => reject(new Error(`执行命令失败: ${error.message}`)));
+            finish(() =>
+                reject(new Error(`Failed to execute command: ${error.message}`))
+            );
         });
 
         child.on('close', (code) => {
@@ -154,7 +158,7 @@ export function executeCommand(
                     stdout ||
                     `exit code ${code}`
                 ).trim();
-                reject(new Error(`命令执行失败 (${command}): ${message}`));
+                reject(new Error(`Command failed (${command}): ${message}`));
             });
         });
     });
@@ -181,7 +185,7 @@ export function promptForInput(
 
             reject(
                 new Error(
-                    `${question}：当前终端不支持交互输入，请通过命令参数或环境变量提供。`
+                    `${question}: this terminal does not support interactive input; provide the value via CLI flags or environment variables.`
                 )
             );
             return;
@@ -232,7 +236,7 @@ export function promptForInput(
 
             const finalValue = answer.trim() || options.defaultValue || '';
             if (options.required && !finalValue) {
-                reject(new Error(`${question} 不能为空`));
+                reject(new Error(`${question} must not be empty`));
                 return;
             }
 

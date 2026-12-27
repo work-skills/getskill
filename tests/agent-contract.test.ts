@@ -35,6 +35,8 @@ import {
     writeInstallState
 } from '../lib/state';
 import { compareVersions } from '../lib/version';
+import { getErrorCode } from '../lib/errors';
+import { printConfigValues } from '../main';
 import type { SkillIndexEntry } from '../lib/types';
 
 const originalEnv = { ...process.env };
@@ -111,21 +113,23 @@ function makeStoredZip(files: Record<string, string>): Buffer {
 describe('strict cli argument parsing', () => {
     it('rejects unknown flags instead of silently ignoring them', () => {
         expect(() => parseCommandOptions(['search', 'pdf', '--josn'])).toThrow(
-            /未知选项/
+            /Unknown option/
         );
-        expect(() => parseCommandOptions(['-x'])).toThrow(/未知选项/);
+        expect(() => parseCommandOptions(['-x'])).toThrow(/Unknown option/);
     });
 
     it('rejects value flags without a value', () => {
         expect(() => parseCommandOptions(['search', 'pdf', '--limit'])).toThrow(
-            /缺少值/
+            /requires a value/
         );
-        expect(() => parseCommandOptions(['--agent'])).toThrow(/缺少值/);
+        expect(() => parseCommandOptions(['--agent'])).toThrow(
+            /requires a value/
+        );
     });
 
     it('does not swallow a command name as a flag value', () => {
         expect(() => parseCommandOptions(['--limit', 'search', 'pdf'])).toThrow(
-            /缺少值/
+            /requires a value/
         );
         const parsed = parseCommandOptions(['--version', 'install', 'x']);
         expect(parsed.positionals).toEqual(['install', 'x']);
@@ -136,7 +140,9 @@ describe('strict cli argument parsing', () => {
         expect(parseCommandOptions(['--json=0']).options.json).toBe(false);
         expect(parseCommandOptions(['--json=no']).options.json).toBe(false);
         expect(parseCommandOptions(['--json=1']).options.json).toBe(true);
-        expect(() => parseCommandOptions(['--json=maybe'])).toThrow(/值无效/);
+        expect(() => parseCommandOptions(['--json=maybe'])).toThrow(
+            /Invalid value/
+        );
     });
 
     it('supports the -- terminator', () => {
@@ -153,10 +159,10 @@ describe('strict cli argument parsing', () => {
         const { options } = parseCommandOptions(['search', 'pdf', '--limit=5']);
         expect(positiveIntOption(options, 'limit')).toBe(5);
         expect(() => positiveIntOption({ limit: 'abc' }, 'limit')).toThrow(
-            /正整数/
+            /positive integer/
         );
         expect(() => positiveIntOption({ page: '0' }, 'page')).toThrow(
-            /大于 0/
+            /greater than 0/
         );
         expect(positiveIntOption({}, 'limit')).toBeUndefined();
     });
@@ -220,6 +226,7 @@ let server: http.Server;
 let baseUrl = '';
 let entries: SkillIndexEntry[] = [];
 let zipHits = 0;
+let manifestHits = 0;
 let serveHtmlSkillMd = false;
 
 function useTempEnv(): string {
@@ -283,6 +290,7 @@ describe('agent contract behaviors (local server)', () => {
         });
         server = http.createServer((req, res) => {
             if (req.url === '/manifest.json') {
+                manifestHits += 1;
                 res.setHeader('content-type', 'application/json');
                 res.end(
                     JSON.stringify({
@@ -627,8 +635,11 @@ describe('cli json envelope (spawned process)', () => {
         const payload = JSON.parse(stdout);
         expect(payload.results[0].ok).toBe(false);
         expect(payload.results[0].error.code).toBe('TARGET_NOT_CONFIGURED');
+        expect(fs.existsSync(path.join(home, 'cache', 'skills.json'))).toBe(
+            false
+        );
         expect(
-            fs.existsSync(path.join(home, 'cache', 'skills-index.json'))
+            fs.existsSync(path.join(home, 'cache', 'skills-hash.json'))
         ).toBe(false);
     });
 
@@ -902,6 +913,19 @@ describe('cli json envelope (spawned process)', () => {
         // 首次下载为 remote；安装流程内二次查找命中刚写入的缓存时为 cache
         expect(['remote', 'cache']).toContain(payload.index.source);
         expect(payload.index.stale).toBe(false);
+        // 任务完成后的收尾维护提示：技能清理 + CLI 本体升级
+        expect(payload.maintenance.when).toBe('after_task');
+        const commands = payload.maintenance.steps.map(
+            (step: { command: string }) => step.command
+        );
+        expect(commands).toContain('getskill update --all --json');
+        expect(commands).toContain('getskill clean --keep-index --json');
+        expect(commands).toContain('npm i -g @workskills/getskill@latest');
+        expect(
+            commands.some((command: string) =>
+                command.startsWith('getskill uninstall')
+            )
+        ).toBe(true);
     });
 
     it('help --json exposes exit_codes and the new error codes', async () => {
@@ -914,5 +938,80 @@ describe('cli json envelope (spawned process)', () => {
         expect(payload.error_codes).toContain('EXTRACT_ERROR');
         expect(payload.error_codes).toContain('PACKAGE_INVALID');
         expect(payload.env_vars).toContain('GETSKILL_ALLOW_CROSS_ORIGIN');
+    });
+
+    it('index list envelope includes has_more pagination metadata', async () => {
+        const home = useTempEnv();
+        entries = [
+            makeEntry(),
+            makeEntry({
+                id: 'pdf-merge',
+                name: 'pdf-merge',
+                file: 'skills/pdf-merge.zip'
+            })
+        ];
+        const first = await runCli(['index', '--json', '--limit', '1'], home);
+        expect(first.code).toBe(0);
+        const payload = JSON.parse(first.stdout);
+        expect(payload.mode).toBe('list');
+        expect(payload.total).toBe(2);
+        expect(payload.has_more).toBe(true);
+        const last = await runCli(
+            ['index', '--json', '--limit', '1', '--page', '2'],
+            home
+        );
+        expect(JSON.parse(last.stdout).has_more).toBe(false);
+    });
+
+    it('update --all envelope carries reload signals and maintenance hint', async () => {
+        const home = useTempEnv();
+        await downloadSkill('pdf-extract');
+        const { stdout, code } = await runCli(
+            ['update', '--all', '--json'],
+            home
+        );
+        expect(code).toBe(0);
+        const payload = JSON.parse(stdout);
+        expect(payload.all).toBe(true);
+        expect('reload_command' in payload).toBe(true);
+        expect('reloaded' in payload).toBe(true);
+        expect(payload.maintenance.when).toBe('after_task');
+    });
+
+    it('uninstall --dry-run enforces the target gate', async () => {
+        const home = useTempEnv();
+        const { stdout, code } = await runCli(
+            ['uninstall', 'pdf-extract', '--dry-run', '--json'],
+            home,
+            { GETSKILL_SKILLS_DIR: undefined, GETSKILL_AGENT: undefined }
+        );
+        expect(code).toBe(1);
+        expect(JSON.parse(stdout).error.code).toBe('TARGET_NOT_CONFIGURED');
+    });
+
+    it('config get unknown key is INVALID_ARGS in text and json modes', async () => {
+        const home = useTempEnv();
+        const asJson = await runCli(['config', 'get', 'bogus', '--json'], home);
+        expect(asJson.code).toBe(1);
+        expect(JSON.parse(asJson.stdout).error.code).toBe('INVALID_ARGS');
+        const asText = await runCli(['config', 'get', 'bogus'], home);
+        expect(asText.code).toBe(1);
+        try {
+            printConfigValues('bogus');
+            throw new Error('printConfigValues should have thrown');
+        } catch (error) {
+            expect(getErrorCode(error)).toBe('INVALID_ARGS');
+        }
+    });
+
+    it('install resolves the index entry once (no duplicate manifest probe)', async () => {
+        const home = useTempEnv();
+        manifestHits = 0;
+        const { code } = await runCli(
+            ['install', 'pdf-extract', '--json'],
+            home
+        );
+        expect(code).toBe(0);
+        expect(manifestHits).toBe(1);
     });
 });

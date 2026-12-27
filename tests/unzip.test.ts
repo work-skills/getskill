@@ -88,13 +88,17 @@ describe('sanitizeZipEntryName', () => {
         expect(sanitizeZipEntryName('skills/demo\\SKILL.md')).toBe(
             path.join('skills', 'demo', 'SKILL.md')
         );
-        expect(() => sanitizeZipEntryName('../escape.txt')).toThrow(/上级路径/);
-        expect(() => sanitizeZipEntryName('a/../../escape.txt')).toThrow(
-            /上级路径/
+        expect(() => sanitizeZipEntryName('../escape.txt')).toThrow(
+            /parent-directory path/
         );
-        expect(() => sanitizeZipEntryName('/etc/passwd')).toThrow(/绝对路径/);
+        expect(() => sanitizeZipEntryName('a/../../escape.txt')).toThrow(
+            /parent-directory path/
+        );
+        expect(() => sanitizeZipEntryName('/etc/passwd')).toThrow(
+            /absolute path/
+        );
         expect(() => sanitizeZipEntryName('C:\\Windows\\system.ini')).toThrow(
-            /绝对路径/
+            /absolute path/
         );
     });
 });
@@ -147,7 +151,9 @@ describe('extractZip', () => {
             buildZip([{ name: '../evil.txt', content: 'pwned' }])
         );
 
-        expect(() => extractZip(zipPath, destDir)).toThrow(/上级路径/);
+        expect(() => extractZip(zipPath, destDir)).toThrow(
+            /parent-directory path/
+        );
         expect(fs.existsSync(path.join(tempDir, 'evil.txt'))).toBe(false);
     });
 
@@ -156,12 +162,12 @@ describe('extractZip', () => {
 
         expect(() =>
             extractZip(path.join(tempDir, 'missing.zip'), tempDir)
-        ).toThrow(/zip 文件不存在/);
+        ).toThrow(/zip file not found/);
 
         const invalidPath = path.join(tempDir, 'invalid.zip');
         fs.writeFileSync(invalidPath, Buffer.from('not a zip file at all'));
         expect(() => extractZip(invalidPath, tempDir)).toThrow(
-            /无效的 zip 文件/
+            /invalid zip file/
         );
     });
 });
@@ -196,7 +202,7 @@ describe('extractZip hardening (S4/S5)', () => {
             ])
         );
         expect(() => extractZip(zipPath, path.join(tempDir, 'out'))).toThrow(
-            /CRC 校验/
+            /CRC check/
         );
     });
 
@@ -214,18 +220,26 @@ describe('extractZip hardening (S4/S5)', () => {
             ])
         );
         expect(() => extractZip(zipPath, path.join(tempDir, 'out'))).toThrow(
-            /符号链接/
+            /symlink/
         );
     });
 
     it('rejects ADS / reserved-device / trailing-dot segments', () => {
         expect(() => sanitizeZipEntryName('evil.txt:stream')).toThrow(
-            /非法路径段/
+            /unsafe path segment/
         );
-        expect(() => sanitizeZipEntryName('dir/CON')).toThrow(/非法路径段/);
-        expect(() => sanitizeZipEntryName('dir/nul.md')).toThrow(/非法路径段/);
-        expect(() => sanitizeZipEntryName('file.')).toThrow(/非法路径段/);
-        expect(() => sanitizeZipEntryName('a\u0000b')).toThrow(/非法路径段/);
+        expect(() => sanitizeZipEntryName('dir/CON')).toThrow(
+            /unsafe path segment/
+        );
+        expect(() => sanitizeZipEntryName('dir/nul.md')).toThrow(
+            /unsafe path segment/
+        );
+        expect(() => sanitizeZipEntryName('file.')).toThrow(
+            /unsafe path segment/
+        );
+        expect(() => sanitizeZipEntryName('a\u0000b')).toThrow(
+            /unsafe path segment/
+        );
     });
 
     it('rejects entries declaring more than the per-entry limit', () => {
@@ -242,7 +256,7 @@ describe('extractZip hardening (S4/S5)', () => {
             ])
         );
         expect(() => extractZip(zipPath, path.join(tempDir, 'out'))).toThrow(
-            /单文件上限/
+            /per-file limit/
         );
     });
 
@@ -261,7 +275,7 @@ describe('extractZip hardening (S4/S5)', () => {
             ])
         );
         expect(() => extractZip(zipPath, path.join(tempDir, 'out'))).toThrow(
-            /单文件上限/
+            /per-file limit/
         );
     });
 });

@@ -35,7 +35,7 @@ export function assertSafeSkillName(name: string): void {
     if (!isSafePathSegment(name)) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `不安全的技能名称: "${name}"（不允许目录穿越、盘符/数据流字符、Windows 保留设备名、控制字符或结尾点/空格）`
+            `Unsafe skill name: "${name}" (directory traversal, drive-letter/data-stream characters, Windows reserved device names, control characters, and trailing dots/spaces are not allowed)`
         );
     }
 }
@@ -55,7 +55,7 @@ export function assertContainedChildPath(
     if (path.dirname(child) !== parent) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `技能路径越出技能目录: ${child}（必须位于 ${parent} 下一层）`
+            `Skill path escapes the skills directory: ${child} (must be exactly one level under ${parent})`
         );
     }
     return child;

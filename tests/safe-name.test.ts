@@ -40,11 +40,13 @@ describe('isSafePathSegment', () => {
 
 describe('assertSafeSkillName / normalizeSkillName', () => {
     it('normalizeSkillName rejects path traversal names (S1)', () => {
-        expect(() => normalizeSkillName('..')).toThrow(/不安全/);
-        expect(() => normalizeSkillName('.')).toThrow(/不安全/);
-        expect(() => normalizeSkillName('skills/..')).toThrow(/不安全/);
-        expect(() => normalizeSkillName('a:b')).toThrow(/不安全/);
-        expect(() => normalizeSkillName('CON')).toThrow(/不安全/);
+        expect(() => normalizeSkillName('..')).toThrow(/Unsafe skill name/);
+        expect(() => normalizeSkillName('.')).toThrow(/Unsafe skill name/);
+        expect(() => normalizeSkillName('skills/..')).toThrow(
+            /Unsafe skill name/
+        );
+        expect(() => normalizeSkillName('a:b')).toThrow(/Unsafe skill name/);
+        expect(() => normalizeSkillName('CON')).toThrow(/Unsafe skill name/);
         expect(normalizeSkillName('skills/demo-tool')).toBe('demo-tool');
     });
 
@@ -70,13 +72,13 @@ describe('assertContainedChildPath', () => {
 
     it('rejects names that would escape the parent directory', () => {
         expect(() => assertContainedChildPath(parent, '..')).toThrow(
-            /不安全|越出/
+            /Unsafe skill name|escapes/
         );
         expect(() => assertContainedChildPath(parent, '.')).toThrow(
-            /不安全|越出/
+            /Unsafe skill name|escapes/
         );
         expect(() => assertContainedChildPath(parent, 'a:b')).toThrow(
-            /不安全|越出/
+            /Unsafe skill name|escapes/
         );
     });
 });

@@ -59,7 +59,7 @@ describe('getskill config', () => {
     it('normalizes config key aliases', () => {
         expect(normalizeConfigKey('skills_dir')).toBe('skillsDir');
         expect(normalizeConfigKey('BASE-URL')).toBe('baseUrl');
-        expect(() => normalizeConfigKey('nope')).toThrow(/未知配置项/);
+        expect(() => normalizeConfigKey('nope')).toThrow(/Unknown config key/);
     });
 
     it('persists config values to the config file', () => {
@@ -101,12 +101,14 @@ describe('getskill config', () => {
         useTempHome();
 
         expect(() => setConfigValue('agent', 'not-an-agent')).toThrow(
-            /未知 agent/
+            /Unknown agent/
         );
         expect(() => setConfigValue('base-url', 'ftp://example.com')).toThrow(
             /http/
         );
-        expect(() => setConfigValue('agent', '  ')).toThrow(/不能为空/);
+        expect(() => setConfigValue('agent', '  ')).toThrow(
+            /must not be empty/
+        );
         expect(fs.existsSync(getConfigFilePath())).toBe(false);
     });
 
@@ -139,7 +141,7 @@ describe('getskill config', () => {
         expect(config.skillsDir).toBe(customDir);
         expect(config.cacheDir).toBe(path.join(tempHome, 'my-cache'));
         expect(config.agent).toBe('custom');
-        expect(config.agentLabel).toBe('自定义目录');
+        expect(config.agentLabel).toBe('Custom directory');
     });
 
     it('expands ~ in configured directories', () => {
@@ -197,16 +199,24 @@ describe('explicit skills-dir gate', () => {
         useTempHome();
 
         expect(resolveConfig().sources.skillsDir).toBe('detect');
-        expect(() => assertExplicitSkillsDir()).toThrow(/自动探测结果/);
-        expect(() => assertExplicitSkillsDir()).toThrow(/显式指定/);
+        expect(() => assertExplicitSkillsDir()).toThrow(/auto-detected/);
+        expect(() => assertExplicitSkillsDir()).toThrow(
+            /configure the target explicitly/
+        );
     });
 
     it('rejects install/update before any network access when auto-detected', async () => {
         useTempHome();
 
-        await expect(downloadSkill('demo')).rejects.toThrow(/显式指定/);
-        await expect(updateSkill('demo')).rejects.toThrow(/显式指定/);
-        await expect(updateAllSkills()).rejects.toThrow(/显式指定/);
+        await expect(downloadSkill('demo')).rejects.toThrow(
+            /configure the target explicitly/
+        );
+        await expect(updateSkill('demo')).rejects.toThrow(
+            /configure the target explicitly/
+        );
+        await expect(updateAllSkills()).rejects.toThrow(
+            /configure the target explicitly/
+        );
     });
 
     it('allows writes after an explicit agent is persisted', () => {
@@ -229,7 +239,9 @@ describe('explicit skills-dir gate', () => {
 
         delete process.env.GETSKILL_SKILLS_DIR;
         refreshConfig();
-        expect(() => assertExplicitSkillsDir()).toThrow(/显式指定/);
+        expect(() => assertExplicitSkillsDir()).toThrow(
+            /configure the target explicitly/
+        );
 
         applyRuntimeOverrides({
             skillsDir: path.join(tempHome, 'cli-skills')
@@ -247,6 +259,8 @@ describe('explicit skills-dir gate', () => {
 
         unsetConfigValue('skills-dir');
         expect(resolveConfig().sources.skillsDir).toBe('detect');
-        expect(() => assertExplicitSkillsDir()).toThrow(/显式指定/);
+        expect(() => assertExplicitSkillsDir()).toThrow(
+            /configure the target explicitly/
+        );
     });
 });

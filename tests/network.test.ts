@@ -130,10 +130,27 @@ describe('package url policy (H6)', () => {
         ).not.toThrow();
     });
 
+    it('allows index-subdomain package urls (zip storage subdomain)', () => {
+        expect(() =>
+            assertPackageUrlAllowed(
+                'https://zip.index.example.com/skills/a.zip'
+            )
+        ).not.toThrow();
+    });
+
+    it('rejects lookalike suffix hosts and protocol changes on subdomains', () => {
+        expect(() =>
+            assertPackageUrlAllowed('https://evilindex.example.com/a.zip')
+        ).toThrow(/cross-origin/);
+        expect(() =>
+            assertPackageUrlAllowed('http://zip.index.example.com/a.zip')
+        ).toThrow(/cross-origin/);
+    });
+
     it('rejects cross-origin package urls by default', () => {
         expect(() =>
             assertPackageUrlAllowed('https://evil.example.org/a.zip')
-        ).toThrow(/跨域/);
+        ).toThrow(/cross-origin/);
     });
 
     it('allows cross-origin when GETSKILL_ALLOW_CROSS_ORIGIN=1', () => {
@@ -144,7 +161,9 @@ describe('package url policy (H6)', () => {
     });
 
     it('rejects invalid package urls', () => {
-        expect(() => assertPackageUrlAllowed('not a url')).toThrow(/无效/);
+        expect(() => assertPackageUrlAllowed('not a url')).toThrow(
+            /Invalid skill package URL/
+        );
     });
 });
 
@@ -154,7 +173,10 @@ describe('readCachedIndexEntries', () => {
             path.join(os.tmpdir(), 'getskill-index-peek-')
         );
         const originalHome = process.env.GETSKILL_HOME;
+        const originalCacheDir = process.env.GETSKILL_CACHE_DIR;
         process.env.GETSKILL_HOME = home;
+        // 同时覆盖缓存目录，避免宿主机残留的 GETSKILL_CACHE_DIR 指向已有缓存
+        process.env.GETSKILL_CACHE_DIR = path.join(home, 'cache');
         refreshConfig();
         try {
             expect(readCachedIndexEntries()).toBeNull();
@@ -163,6 +185,11 @@ describe('readCachedIndexEntries', () => {
                 delete process.env.GETSKILL_HOME;
             } else {
                 process.env.GETSKILL_HOME = originalHome;
+            }
+            if (originalCacheDir === undefined) {
+                delete process.env.GETSKILL_CACHE_DIR;
+            } else {
+                process.env.GETSKILL_CACHE_DIR = originalCacheDir;
             }
             refreshConfig();
             fs.rmSync(home, { recursive: true, force: true });

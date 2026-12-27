@@ -106,19 +106,19 @@ export function normalizeCliSkillArgument(rawSkillName: string): string {
     if (!rawSkillName || typeof rawSkillName !== 'string') {
         throw new GetSkillError(
             'INVALID_ARGS',
-            '请提供技能名称，例如: getskill install pdf-extract 或 getskill install skills/xejrax_pdf-extract'
+            'Provide a skill name, e.g. getskill install pdf-extract or getskill install skills/xejrax_pdf-extract'
         );
     }
 
     const value = rawSkillName.trim();
     if (!value) {
-        throw new GetSkillError('INVALID_ARGS', '技能名称不能为空');
+        throw new GetSkillError('INVALID_ARGS', 'Skill name must not be empty');
     }
 
     if (/^https?:\/\//i.test(value) || value.endsWith('.git')) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            '请传入技能名称而不是 Git URL，例如: getskill install pdf-extract'
+            'Pass a skill name, not a Git URL, e.g. getskill install pdf-extract'
         );
     }
 
@@ -168,7 +168,7 @@ export function collectSkillMarkdownFiles(
 function parseInstallState(content: string): InstallState {
     const parsed = JSON.parse(content) as Partial<InstallState>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('状态文件结构无效（缺少对象根节点）');
+        throw new Error('Invalid state file structure (missing object root)');
     }
 
     return {
@@ -200,12 +200,12 @@ export function migrateLegacyInstallState(): string | null {
             fs.writeFileSync(stateFilePath, content, 'utf8');
             // debug 级别（stderr），避免污染 search --json 的 stdout
             logger.debug(
-                `已迁移历史安装记录: ${legacyPath} -> ${stateFilePath}`
+                `Migrated legacy install records: ${legacyPath} -> ${stateFilePath}`
             );
             return legacyPath;
         } catch (error) {
             logger.debug(
-                `迁移历史安装记录失败 (${legacyPath}): ${
+                `Failed to migrate legacy install records (${legacyPath}): ${
                     error instanceof Error ? error.message : String(error)
                 }`
             );
@@ -236,12 +236,12 @@ export function readInstallState(): InstallState {
             const message =
                 error instanceof Error ? error.message : String(error);
             logger.warn(
-                `状态文件损坏，本次按空状态继续（历史安装记录可能丢失）: ${stateFilePath}: ${message}`
+                `State file is corrupt; continuing with empty state for this run (previous install records may be lost): ${stateFilePath}: ${message}`
             );
             try {
                 const backupPath = `${stateFilePath}.corrupt-${Date.now()}`;
                 fs.copyFileSync(stateFilePath, backupPath);
-                logger.warn(`损坏的状态文件已备份: ${backupPath}`);
+                logger.warn(`Corrupt state file backed up to: ${backupPath}`);
             } catch {
                 // 备份失败不阻塞主流程
             }
@@ -317,7 +317,7 @@ function acquireStateLock(): void {
             if (Date.now() - start > timeoutMs) {
                 throw new GetSkillError(
                     'STATE_LOCKED',
-                    `状态文件被其他进程占用 (${lockPath})，请稍后重试`
+                    `State file is locked by another process (${lockPath}); try again later`
                 );
             }
             sleepSync(50);
@@ -421,7 +421,7 @@ export function copyDirectoryRecursive(
         const stat = fs.lstatSync(sourcePath);
 
         if (stat.isSymbolicLink()) {
-            const message = `跳过符号链接: ${sourcePath}`;
+            const message = `Skipping symlink: ${sourcePath}`;
             logger.warn(message);
             warnings?.push(message);
             return;
@@ -434,7 +434,7 @@ export function copyDirectoryRecursive(
 
         if (entry.isFile()) {
             if (stat.size > MAX_COPY_FILE_SIZE_BYTES) {
-                const message = `跳过超大文件 (${MAX_COPY_FILE_SIZE_BYTES} bytes): ${sourcePath}`;
+                const message = `Skipping oversized file (${MAX_COPY_FILE_SIZE_BYTES} bytes): ${sourcePath}`;
                 logger.warn(message);
                 warnings?.push(message);
                 return;
@@ -499,7 +499,7 @@ export function copySkillFiles(
     if (sourceSkillFiles.length === 0) {
         throw new GetSkillError(
             'PACKAGE_INVALID',
-            '技能包无效: 在仓库中未找到技能 .md 文件'
+            'Invalid skill package: no skill .md file found in the repository'
         );
     }
 
@@ -511,11 +511,11 @@ export function copySkillFiles(
     if (installedSkillFiles.length === 0) {
         throw new GetSkillError(
             'PACKAGE_INVALID',
-            '技能包无效: 复制后技能目录校验失败，未发现技能 .md 文件'
+            'Invalid skill package: post-copy validation failed, no skill .md file found in the skill directory'
         );
     }
 
-    logger.info(`已复制技能目录: ${repoPath} -> ${targetSkillDir}`);
+    logger.info(`Copied skill directory: ${repoPath} -> ${targetSkillDir}`);
     return [targetSkillDir];
 }
 
@@ -523,7 +523,7 @@ export function listLocalSkills(): string[] {
     const skillsDir = getSkillsDirectory();
     if (!fs.existsSync(skillsDir)) {
         // debug 级别（stderr），避免污染 list --json 的 stdout
-        logger.debug('技能目录不存在');
+        logger.debug('Skills directory does not exist');
         return [];
     }
 
@@ -793,7 +793,7 @@ export function removeInstalledSkill(
     if (fs.existsSync(skillDir) && !managed && options.force !== true) {
         throw new GetSkillError(
             'UNMANAGED_SKILL',
-            `技能目录 ${skillDir} 不由 getskill 管理（无安装记录），为避免误删手工放置的技能已拒绝卸载。确认删除请使用 --force，或手动删除该目录`
+            `Skill directory ${skillDir} is not managed by getskill (no install record); uninstall refused to protect manually placed skills. Use --force to confirm deletion, or remove the directory manually`
         );
     }
 
@@ -832,7 +832,7 @@ export function removeInstalledSkill(
                 removedCache = true;
             } else {
                 logger.warn(
-                    `跳过删除受管目录之外的解压路径（可能指向手工目录）: ${repoPath}`
+                    `Skipping removal of an extraction path outside managed directories (it may point to a manual directory): ${repoPath}`
                 );
             }
         }

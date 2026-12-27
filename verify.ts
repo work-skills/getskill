@@ -81,7 +81,7 @@ function run(): void {
     assert(helpOutput.includes('getskill --help'), '帮助输出缺少 --help');
     assert(helpOutput.includes('getskill --version'), '帮助输出缺少 --version');
     assert(
-        helpOutput.includes('getskill install <技能名称>'),
+        helpOutput.includes('getskill install <skill>'),
         '帮助输出缺少 install 用法'
     );
     assert(
@@ -89,7 +89,7 @@ function run(): void {
         '帮助输出缺少 install/update --version 用法'
     );
     assert(
-        helpOutput.includes('getskill update <技能名称>'),
+        helpOutput.includes('getskill update <skill>'),
         '帮助输出缺少 update 用法'
     );
     assert(
@@ -97,18 +97,19 @@ function run(): void {
         '帮助输出缺少 update --all 用法'
     );
     assert(
-        helpOutput.includes('getskill uninstall <技能名称>'),
+        helpOutput.includes('getskill uninstall <skill>'),
         '帮助输出缺少 uninstall 用法'
     );
     assert(
-        helpOutput.includes('getskill inspect <技能名称>'),
+        helpOutput.includes('getskill inspect <skill>'),
         '帮助输出缺少 inspect 用法'
     );
     assert(
-        helpOutput.includes('getskill search <关键词> --json'),
+        helpOutput.includes('getskill search <keyword> --json'),
         '帮助输出缺少 search --json 用法'
     );
     assert(helpOutput.includes('getskill agents'), '帮助输出缺少 agents 用法');
+    assert(helpOutput.includes('getskill mcp'), '帮助输出缺少 mcp 用法');
     assert(
         helpOutput.includes('getskill config set <key> <value>'),
         '帮助输出缺少 config set 用法'

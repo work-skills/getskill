@@ -1,322 +1,361 @@
 # GetSkill
 
-AI Agent 技能管理工具 - 从 getskill.work 搜索、下载和更新技能文件，适用于任意 Agent（Claude Code、OpenClaw、Codex、Cursor……或任意自定义技能目录）。
+English | [简体中文](README.zh-CN.md)
 
-## 功能特性
+Skill management tool for AI agents — search, download, and update skill files from [getskill.bot](https://getskill.bot). Works with any agent (Claude Code, OpenClaw, Codex, Cursor… or any custom skills directory).
 
-- 🔍 从 `getskill.work` 静态技能索引（`data/skills.json`）搜索技能，支持 `--json` 输出与 `--limit/--page/--brief`
-- 🗂️ `getskill index` 紧凑浏览完整索引（分类统计 / 分类列表），`getskill show` 安装前预览 SKILL.md
-- ⚡ 索引本地缓存（manifest 哈希校验）：每次访问先取站点 `manifest.json`（约 1KB）比对哈希，一致则直接用本地缓存、不重复下载；哈希变化才下载新索引；manifest 不可达时回退旧缓存（离线可搜索）
-- 🧠 搜索结果标注本地安装状态（`installed` / `installed_version` / `suggested_action`，semver 比较不会误降级），版本不低于站点时 `install` 自动跳过下载（`--force` 可强制重装）
-- 🤝 面向 Agent 的 JSON 契约：**所有命令**支持 `--json` 结果信封（含 `status` 一次前置检查、`--dry-run` 预演、批量操作、`next_step` 生效指引）；出错输出 `error.code`（如 `NETWORK_ERROR` / `SKILL_NOT_FOUND` / `INVALID_ARGS`）并非零退出，未知命令/选项不再静默成功
-- 📥 通过 HTTPS 直接下载技能 ZIP 包并在本地解压安装（同源策略、解压限额、CRC 校验、符号链接拒绝，见「安全边界」）
-- 🔄 基于版本号比较的增量更新（`update` / `update --all`，`--prune` 可清理已下架技能的历史记录）
-- 🤖 **不绑定任何 Agent**：内置多种 Agent 目录预设，可自动识别本机 Agent
-- 💾 配置持久化到 `~/.getskill/config.json`，安装记录持久化到 `~/.getskill/state.json`（自动迁移旧版 `~/.openclaw/getskill/state.json`）
-- ⚙️ 支持环境变量与命令行参数覆盖（`GETSKILL_BASE_URL`、`GETSKILL_AGENT`、`GETSKILL_SKILLS_DIR` 等）
-- 📂 跨平台支持（Windows / macOS / Linux）
-- 📦 零第三方运行时依赖（内置 ZIP 解析/解压实现）
+**Skill registry: [https://getskill.bot](https://getskill.bot)** — 11,000+ free skill packs, no login required.
 
-## 安装
+## Quick start (30 seconds)
 
-全局安装后即可在任意位置使用 `getskill` 命令：
+```bash
+# 1. Search skills for your task
+npx @workskills/getskill search "pdf report" --brief --limit 10
+
+# 2. Install the habit skill first: reminds your agent to search skills before every task
+npx @workskills/getskill install search-skills-first
+
+# 3. Install any skill you found, then let your agent read its SKILL.md and act
+npx @workskills/getskill install <skill-name>
+```
+
+New to agent skills? Read the guide: [What Are Agent Skills?](https://getskill.bot/guides/agent-skills-guide) · Agents: see [llms.txt](https://getskill.bot/llms.txt) for the machine-readable site overview.
+
+Since 3.8.0, install/update success envelopes also carry a `habit_skill` nudge (when `search-skills-first` is not installed yet) pointing at `getskill install search-skills-first --json` — install it once and skill-search becomes a permanent habit.
+
+## Features
+
+- 🔍 Search skills in the [getskill.bot](https://getskill.bot) versioned static skill index (`manifest.json` → `/v/<hash>/skills.json`), with `--json` output and `--limit/--page/--brief`
+- 🗂️ `getskill index` browses the full index compactly (category stats / per-category listings); `getskill show` previews SKILL.md before installing
+- ⚡ Local index cache with manifest hash verification: every access first fetches the site's `manifest.json` (~1KB) and compares hashes — on a match the local cache is used directly without re-downloading; only a hash change triggers a new index download; when the manifest is unreachable, the stale cache is used as a fallback (offline search still works)
+- 🧠 Search results are annotated with local install state (`installed` / `installed_version` / `suggested_action`; semver comparison never downgrades by mistake); when the local version is at least the site version, `install` skips the download automatically (`--force` reinstalls)
+- 🤝 Agent-facing JSON contract: **every command** supports a `--json` result envelope (including a one-shot `status` preflight, `--dry-run` previews, batch operations, and `next_step` activation guidance); errors emit `error.code` (e.g. `NETWORK_ERROR` / `SKILL_NOT_FOUND` / `INVALID_ARGS`) and exit non-zero — unknown commands/options never succeed silently
+- 🔌 `getskill mcp` runs a zero-dependency MCP (Model Context Protocol) stdio server: Claude Code / Claude Desktop / Cursor can search, preview, install, update and check status through native MCP tools (see [MCP server](#mcp-server-model-context-protocol))
+- 📥 Downloads skill ZIP packages over HTTPS and extracts them locally (same-origin policy, extraction limits, CRC verification, symlink rejection — see [Security boundaries](#security-boundaries))
+- 🔄 Version-based incremental updates (`update` / `update --all`; `--prune` removes records of delisted skills)
+- 🤖 **Not tied to any agent**: built-in directory presets for many agents, with automatic local-agent detection
+- 💾 Configuration persisted to `~/.getskill/config.json`; install records persisted to `~/.getskill/state.json` (the legacy `~/.openclaw/getskill/state.json` is migrated automatically)
+- ⚙️ Environment variables and CLI flags override settings (`GETSKILL_BASE_URL`, `GETSKILL_AGENT`, `GETSKILL_SKILLS_DIR`, …)
+- 📂 Cross-platform (Windows / macOS / Linux)
+- 📦 Zero third-party runtime dependencies (built-in ZIP parser/extractor)
+
+## Installation
+
+Install globally to use the `getskill` command anywhere:
 
 ```bash
 npm install -g @workskills/getskill
 ```
 
-也可以不安装直接通过 npx 运行：
+Or run it without installing via npx:
 
 ```bash
-npx @workskills/getskill search <关键词>
+npx @workskills/getskill search <keyword>
 ```
 
-要求 Node.js >= 18。
+Requires Node.js >= 18.
 
-## 目标 Agent 与技能目录
+## Target agent and skills directory
 
-`getskill` 把技能安装到「当前 Agent 的技能目录」。查看当前生效的 Agent 与目录：
+`getskill` installs skills into "the current agent's skills directory". Check the effective agent and directory:
 
 ```bash
 getskill path
 ```
 
-列出内置 Agent 预设（`*` 表示当前生效）：
+List the built-in agent presets (`*` marks the active one):
 
 ```bash
 getskill agents
 ```
 
-内置预设：
+Built-in presets:
 
-| agent      | Agent              | 技能目录                    |
-| ---------- | ------------------ | --------------------------- |
-| `claude`   | Claude Code        | `~/.claude/skills`          |
-| `openclaw` | OpenClaw           | `~/.openclaw/skills`        |
-| `codex`    | OpenAI Codex CLI   | `~/.codex/skills`           |
-| `cursor`   | Cursor             | `~/.cursor/skills`          |
-| `gemini`   | Gemini CLI         | `~/.gemini/skills`          |
-| `qwen`     | Qwen Code          | `~/.qwen/skills`            |
-| `copilot`  | GitHub Copilot CLI | `~/.copilot/skills`         |
-| `amp`      | Amp                | `~/.config/amp/skills`      |
-| `opencode` | OpenCode           | `~/.config/opencode/skills` |
-| `agent`    | 通用 Agent 目录    | `~/.agent/skills`           |
+| agent      | Agent                   | Skills directory            |
+| ---------- | ----------------------- | --------------------------- |
+| `claude`   | Claude Code             | `~/.claude/skills`          |
+| `openclaw` | OpenClaw                | `~/.openclaw/skills`        |
+| `codex`    | OpenAI Codex CLI        | `~/.codex/skills`           |
+| `cursor`   | Cursor                  | `~/.cursor/skills`          |
+| `gemini`   | Gemini CLI              | `~/.gemini/skills`          |
+| `qwen`     | Qwen Code               | `~/.qwen/skills`            |
+| `copilot`  | GitHub Copilot CLI      | `~/.copilot/skills`         |
+| `amp`      | Amp                     | `~/.config/amp/skills`      |
+| `opencode` | OpenCode                | `~/.config/opencode/skills` |
+| `agent`    | Generic agent directory | `~/.agent/skills`           |
 
-默认 `agent = auto`：按「历史安装记录 → 已存在且非空的技能目录 → 已存在的 Agent 根目录」顺序自动识别；都识别不到时使用 `~/.claude/skills`。
+Default `agent = auto`: detection follows "previous install records → an existing non-empty skills directory → an existing agent root directory"; when nothing matches, `~/.claude/skills` is used.
 
-> **安全门禁**：自动识别只是启发式猜测，可能选错 Agent（如历史记录过期、多 Agent 共存）。因此 `install` / `update` / `update --all` / `uninstall` 要求**显式指定** `agent` 或 `skills-dir`（配置文件、`--agent`/`--skills-dir` 参数、`GETSKILL_AGENT`/`GETSKILL_SKILLS_DIR` 环境变量任一即可）；若技能目录仅来自自动识别，命令会直接报错（`TARGET_NOT_CONFIGURED`）并给出设置指引，避免把技能装到/误删非当前 Agent 目录的文件。`--dry-run` 预演受同一门禁约束（不会出现「预演通过、执行被拒」）。`search` / `index` / `show` / `list` / `path` / `inspect` 等只读命令不受影响。
+> **Safety gate**: auto-detection is a heuristic guess and can pick the wrong agent (stale records, multiple agents coexisting). Therefore `install` / `update` / `update --all` / `uninstall` require an **explicit** `agent` or `skills-dir` (config file, `--agent`/`--skills-dir` flags, or `GETSKILL_AGENT`/`GETSKILL_SKILLS_DIR` environment variables — any one suffices). If the skills directory comes only from auto-detection, the command fails immediately (`TARGET_NOT_CONFIGURED`) with setup guidance, so skills are never installed into — or deleted from — the wrong agent's directory. `--dry-run` previews are subject to the same gate (no "preview passes, execution refused"). Read-only commands such as `search` / `index` / `show` / `list` / `path` / `inspect` are unaffected.
 
-不在预设列表中的 Agent，直接指定技能目录即可（三种方式任选一种）：
+For agents not in the preset list, just point at the skills directory (any one of three ways):
 
 ```bash
-# 1) 持久化保存
+# 1) Persist it
 getskill config set skills-dir ~/.my-agent/skills
 
-# 2) 仅本次命令生效
-getskill --skills-dir ~/.my-agent/skills install <技能名称>
+# 2) This command only
+getskill --skills-dir ~/.my-agent/skills install <skill-name>
 
-# 3) 环境变量
-GETSKILL_SKILLS_DIR=~/.my-agent/skills getskill install <技能名称>
+# 3) Environment variable
+GETSKILL_SKILLS_DIR=~/.my-agent/skills getskill install <skill-name>
 ```
 
-指定 Agent（持久化 / 单次）：
+Select an agent (persisted / one-off):
 
 ```bash
 getskill config set agent cursor
-getskill --agent codex install <技能名称>
+getskill --agent codex install <skill-name>
 ```
 
-下载与解压缓存默认位于 `~/.getskill/cache`，可用 `cache-dir` 配置或 `GETSKILL_CACHE_DIR` 覆盖。
+The download/extraction cache defaults to `~/.getskill/cache`; override it with the `cache-dir` setting or `GETSKILL_CACHE_DIR`.
 
-## 使用方法
+## Usage
 
-### 搜索技能
+> Since v3.7.0 the CLI's text-mode output is English; the sample outputs below match the actual CLI output. Agents should prefer `--json`, whose envelopes are language-neutral.
+
+### Search skills
 
 ```bash
-getskill search <关键词>
+getskill search <keyword>
 ```
 
-JSON 格式输出：
+JSON output:
 
 ```bash
-getskill search <关键词> --json
+getskill search <keyword> --json
 ```
 
-分页与紧凑输出（节省 Agent 上下文）：
+Pagination and compact output (saves agent context):
 
 ```bash
-getskill search <关键词> --json --limit 10 --page 2   # 默认每页 20 条
-getskill search <关键词> --json --brief               # 简介截断到约 120 字符
+getskill search <keyword> --json --limit 10 --page 2   # default page size: 20
+getskill search <keyword> --json --brief               # descriptions truncated to ~120 chars
 ```
 
-布尔开关（`--json` / `--brief` / `--force` / `--all` / `--prune` / `--keep-cache` / `--dry-run` / `--keep-index` / `--refresh`）可放在任意位置，例如 `getskill --json search pdf`。重复选项以最后一次的值为准（stderr 给出告警）。
+Boolean flags (`--json` / `--brief` / `--force` / `--all` / `--prune` / `--keep-cache` / `--dry-run` / `--keep-index` / `--refresh`) may appear anywhere, e.g. `getskill --json search pdf`. Repeated options take the last value (a warning is printed to stderr).
 
-示例（`getskill search pdf-toolkit`）：
+Example (`getskill search pdf-toolkit`):
 
 ```
-找到 1 个技能:
+Found 1 matching skills (page 1, showing 1):
 
 1. pdf-toolkit (v1.0.0)
-   描述: PDF 文档处理技能：提取文本、合并拆分、页面旋转与加水印。当用户需要处理 PDF 文件时使用。
-   分类: 文档处理
-   下载: https://getskill.work/skills/pdf-toolkit.zip
-   本地: 已安装 v1.0.0（同版本，无需重复安装）
+   Description: PDF document processing skill: extract text, merge/split, rotate pages, and add watermarks. Use when the user needs to work with PDF files.
+   Category: Document Processing
+   Download: https://getskill.bot/skills/pdf-toolkit.zip
+   Local: installed v1.0.0 (version no lower than the site; no reinstall needed)
 ```
 
-索引缓存与本地状态说明：
+Index cache and local-state notes:
 
-- **search 只返回候选技能与简介，不会自动安装任何技能。** 推荐的 Agent 工作流：
-    1. 执行 `getskill search <关键词> --json`，把候选技能（名称 + `description` + 版本 + 本地安装状态）返回给 Agent；
-    2. Agent 根据简介与任务需求自行判断需要哪个技能；
-    3. Agent 决定后自行运行 `getskill install <名称>`（未安装）或 `getskill update <名称>`（已装但版本落后）；同版本已装或不匹配时不执行任何命令。
-- 关键词没有匹配到技能时，会明确返回"未找到匹配的技能"，并提示 Agent 用 `getskill index --categories` / `getskill index --category <分类> --json` 紧凑浏览完整索引挑选合适的技能再安装（索引可达数千条，不要直接读取原始索引文件）；`--json` 在 `count: 0` 时附加 `message` / `hint` / `index_url` 字段，本地索引文件存在时附加 `index_file`。
-- **搜索失败与无结果可区分**：网络/站点不可用且无本地缓存时，`search` 抛出 `NETWORK_ERROR`（`--json` 输出 `error.code` 并非零退出），不会伪装成"无匹配"；有过期缓存时仍回退离线搜索。
-- 索引缓存在 `<cache-dir>/skills-index.json`（默认 `~/.getskill/cache/skills-index.json`）。每次搜索先获取站点 `manifest.json`，将其内容哈希与缓存记录的哈希比对：**哈希一致直接在本地搜索（不再按时间过期），哈希变化才重新下载**。manifest 不可达或下载失败时回退到旧缓存，离线也能搜索。站点未提供 `manifest.json` 时（自定义索引源）回退旧式 TTL 1 天逻辑。`getskill clean` 会清除缓存。
-- 每条搜索结果附带本地安装状态（文本输出的“本地: …”行，`--json` 中的字段），供 Agent 决策参考：
-    - `installed` / `installed_version`：是否已安装到当前 Agent 的技能目录及其版本；
-    - `suggested_action`：`skip` = 本地版本不低于站点版本（semver 比较），无需重复安装；`update` = 站点有更新版本，可按需 `getskill update <名称>`；`install` = 未安装，可按需 `getskill install <名称>`。
+- **Search only returns candidate skills and descriptions; it never installs anything automatically.** Recommended agent workflow:
+    1. Run `getskill search <keyword> --json` and feed the candidates (name + `description` + version + local install state) to the agent;
+    2. The agent decides which skill it needs based on the descriptions and the task;
+    3. Once decided, the agent itself runs `getskill install <name>` (not installed) or `getskill update <name>` (installed but outdated); when the same version is already installed or nothing matches, no command is run.
+- When no skill matches the keywords, the CLI explicitly reports "no matching skills found" and hints the agent to browse the full index compactly via `getskill index --categories` / `getskill index --category <category> --json` to pick a suitable skill before installing (the index can hold thousands of entries — do not read the raw index file directly). With `--json`, a `count: 0` result adds `message` / `hint` / `index_url` fields, plus `index_file` when a local index file exists.
+- **Search failures are distinguishable from empty results**: when the network/site is unavailable and there is no local cache, `search` raises `NETWORK_ERROR` (`--json` emits `error.code` and exits non-zero) instead of faking "no matches"; with a stale cache it still falls back to offline search.
+- The full index is cached at `<cache-dir>/skills.json` (default `~/.getskill/cache/skills.json`, containing the `skills` array of the site's full `skills.json`); the hash record lives separately in `<cache-dir>/skills-hash.json` (the legacy `skills-index.json` is still readable and is migrated/deleted on the next write). Every search first fetches the site's `manifest.json` and compares its content hash with the recorded hash: **on a match the search runs locally (no time-based expiry); only a hash change triggers a re-download** of the versioned index path advertised by the manifest (`/v/<hash>/skills.json`). When the manifest is unreachable or the download fails, the stale cache is used so offline search still works. Sites without a `manifest.json` (custom index sources) fall back to the legacy 1-day TTL logic on the fixed `/data/skills.json` path. `getskill clean` clears the cache.
+- Every search result carries local install state (the "Local: …" line in text output, dedicated fields in `--json`) to inform the agent's decision:
+    - `installed` / `installed_version`: whether the skill is installed in the current agent's skills directory, and its version;
+    - `suggested_action`: `skip` = the local version is at least the site version (semver comparison), no reinstall needed; `update` = a newer version exists on the site, run `getskill update <name>` if desired; `install` = not installed, run `getskill install <name>` if desired.
 
-### 浏览完整索引（index）
+### Browse the full index (index)
 
-搜索无结果或想按分类挑选时，用紧凑输出浏览完整索引（避免直接读取数 MB 的原始索引文件）：
+When search returns nothing or you want to pick by category, browse the full index with compact output (instead of reading the multi-MB raw index file):
 
 ```bash
-getskill index --categories                # 分类及数量
+getskill index --categories                # categories with counts
 getskill index --categories --json
-getskill index --category <分类> --json     # 紧凑列表: name/description(截断)/version/category
-getskill index --category <分类> --json --limit 50 --page 2
+getskill index --category <category> --json     # compact list: name/description(truncated)/version/category
+getskill index --category <category> --json --limit 50 --page 2
 ```
 
-默认每页 100 条；`--json` 返回 `total` / `page` / `limit` / `count` / `skills`，还有更多结果时附 `hint` 提示翻页。
+Default page size: 100. `--json` returns `total` / `page` / `limit` / `count` / `has_more` / `skills`, plus a `hint` suggesting the next page when more results exist.
 
-### 预览技能（show）
+### Preview a skill (show)
 
-安装前查看技能的 SKILL.md 全文：
+Read a skill's full SKILL.md before installing:
 
 ```bash
-getskill show <技能名称>
-getskill show <技能名称> --json    # 返回 skill_md 与 source (remote/local)
+getskill show <skill-name>
+getskill show <skill-name> --json    # returns skill_md and source (remote/local)
 ```
 
-优先拉取站点 `<base-url>/skills/<id>/SKILL.md`；站点未提供时回退到本地已安装/已缓存副本。
+The site's `<base-url>/skills/<id>/SKILL.md` is fetched first; when unavailable, it falls back to the locally installed/cached copy.
 
-### 安装技能
+### Install a skill
 
 ```bash
-getskill install <技能名称>
+getskill install <skill-name>
 ```
 
-示例：
+Example:
 
 ```bash
 getskill install pdf-toolkit
 ```
 
-输出：
+Output:
 
 ```
-下载技能: pdf-toolkit...
-下载技能包: https://getskill.work/skills/pdf-toolkit.zip
-下载完成 (1025 bytes)，正在解压...
-技能 pdf-toolkit (v1.0.0) 安装成功！
+Downloading skill: pdf-toolkit...
+Downloading skill package: https://getskill.bot/skills/pdf-toolkit.zip
+Download complete (1025 bytes); extracting...
+Skill pdf-toolkit (v1.0.0) installed successfully!
 
-目标 Agent: claude (Claude Code)
-技能已安装到 skills 目录:
-  - C:\Users\<用户名>\.claude\skills\pdf-toolkit
+Target agent: claude (Claude Code)
+Skill installed into the skills directory:
+  - C:\Users\<user>\.claude\skills\pdf-toolkit
 
-本地缓存: C:\Users\<用户名>\.getskill\cache\pdf-toolkit\pdf-toolkit
-已安装版本: 1.0.0
+Local cache: C:\Users\<user>\.getskill\cache\pdf-toolkit\pdf-toolkit
+Installed version: 1.0.0
+
+Next step: read C:\Users\<user>\.claude\skills\pdf-toolkit\SKILL.md and follow its instructions to use the skill; if the host agent does not auto-load new skills, restart the session.
+
+Habit skill tip: install search-skills-first once to make skill-search a permanent habit: getskill install search-skills-first --json
+
+Post-task maintenance (recommended):
+  getskill update --all --json            # Update installed skills
+  getskill uninstall <skill> --json       # Uninstall temporary skills no longer needed
+  getskill clean --keep-index --json      # Clean package cache (keep the index)
+  npm i -g @workskills/getskill@latest    # Upgrade getskill itself (verify with getskill --version)
 ```
 
-操作流程：
+Workflow:
 
-1. 在静态索引中定位技能条目，获取下载地址
-2. 若同版本已安装（安装记录版本一致且技能目录存在），跳过下载并提示；`--force` 可强制重装
-3. 若目标目录已存在但**没有 getskill 安装记录**（手工放入的技能），默认拒绝覆盖并报 `UNMANAGED_SKILL`；确认覆盖时显式加 `--force`
-4. 下载 ZIP 包到缓存目录（默认 `~/.getskill/cache/<技能名称>`）并解压
-5. 将技能目录复制到当前 Agent 的技能目录，并记录已安装版本
+1. Locate the skill entry in the static index and get its download URL
+2. If the same version is already installed (recorded version matches and the skill directory exists), skip the download and report it; `--force` reinstalls
+3. If the target directory exists but has **no getskill install record** (a manually placed skill), overwriting is refused by default with `UNMANAGED_SKILL`; pass `--force` explicitly to confirm
+4. Download the ZIP into the cache directory (default `~/.getskill/cache/<skill-name>`) and extract it
+5. Copy the skill directory into the current agent's skills directory and record the installed version
 
 ```bash
-# 强制重装（忽略“同版本已安装”的跳过逻辑；也用于确认覆盖无安装记录的手工目录）
+# Force reinstall (ignores the "same version installed" skip; also confirms overwriting an unmanaged manual directory)
 getskill install pdf-toolkit --force
 
-# 显式要求刷新索引（哈希模式下每次访问本就会校验；此开关主要服务于无 manifest 的旧式源）
+# Explicitly request an index refresh (hash mode already verifies on every access; this flag mainly serves legacy sources without a manifest)
 getskill install pdf-toolkit --refresh
 
-# 只读预演：不下载 ZIP、不写任何文件（包括索引缓存），门禁与真实安装一致
+# Read-only preview: no ZIP download, no files written (including the index cache); same gates as a real install
 getskill install pdf-toolkit --dry-run --json
 ```
 
-`install --dry-run` 的每项计划含 `action`（`install` / `update` / `skip` / `downgrade` / `blocked`）、`current_version` / `target_version` / `local_modified` 等字段；未管理目录返回 `action: "blocked"`、`ok: false`（附 `UNMANAGED_SKILL`）并以非零码退出，加 `--force` 后预演与真实执行同样放行。
+Each plan item of `install --dry-run` carries `action` (`install` / `update` / `skip` / `downgrade` / `blocked`), `current_version` / `target_version` / `local_modified`, etc.; unmanaged directories return `action: "blocked"`, `ok: false` (with `UNMANAGED_SKILL`) and exit non-zero — with `--force`, both the preview and the real execution proceed.
 
-### 更新技能
+### Update a skill
 
 ```bash
-getskill update <技能名称>
+getskill update <skill-name>
 ```
 
-批量更新所有已安装技能：
+Update all installed skills in one batch:
 
 ```bash
 getskill update --all
 ```
 
-批量更新并清理索引中已下架技能的历史记录：
+Batch update and prune records of skills delisted from the index:
 
 ```bash
 getskill update --all --prune
 ```
 
-更新逻辑：
+Update logic:
 
-1. 读取本地已安装技能的版本记录（仅统计属于当前技能目录的记录）
-2. 校验站点 manifest 哈希，哈希变化时重新下载索引（哈希一致直接用本地缓存，不重复下载）
-3. 版本一致时提示“已是最新版本”；不一致时重新下载 ZIP 并覆盖安装
-4. 与 install 相同，覆盖**无安装记录**的手工目录默认拒绝（`UNMANAGED_SKILL`），需 `--force` 确认；`update --dry-run` 会如实预演该保护（`action: "blocked"`、`ok: false`、非零退出）
-5. 索引中已不存在的技能会被标记为“已跳过”，不算失败；加 `--prune` 可清理这些失效记录
+1. Read local install records (only records belonging to the current skills directory are considered)
+2. Verify the site manifest hash; re-download the index only when the hash changed (on a match the local cache is used directly)
+3. When versions match, report "already up to date"; otherwise re-download the ZIP and overwrite-install
+4. Like install, overwriting a manual directory **without an install record** is refused by default (`UNMANAGED_SKILL`) and requires `--force`; `update --dry-run` previews this protection faithfully (`action: "blocked"`, `ok: false`, non-zero exit)
+5. Skills no longer present in the index are marked "skipped", not failed; `--prune` removes those stale records
 
-### 卸载技能
-
-```bash
-getskill uninstall <技能名称>
-```
-
-仅卸载本地技能目录、保留缓存：
+### Uninstall a skill
 
 ```bash
-getskill uninstall <技能名称> --keep-cache
+getskill uninstall <skill-name>
 ```
 
-与 install/update 相同，`uninstall` 也受安全门禁保护：技能目录仅来自自动识别时会报 `TARGET_NOT_CONFIGURED`，避免误删其他 Agent 目录下的技能。
-
-**未管理目录保护**：若目标目录存在但没有 getskill 安装记录（手工放入的技能），默认拒绝删除并报 `UNMANAGED_SKILL`；确认要删除时显式加 `--force`：
+Remove only the local skill directory and keep the cache:
 
 ```bash
-getskill uninstall <技能名称> --force
+getskill uninstall <skill-name> --keep-cache
 ```
 
-`uninstall --dry-run` 会如实预演该保护：未管理目录返回 `action: "blocked"`、`ok: false` 并以非零码退出。
+Like install/update, `uninstall` is protected by the safety gate: when the skills directory comes only from auto-detection it fails with `TARGET_NOT_CONFIGURED`, preventing accidental deletion of another agent's skills.
 
-### 查看安装状态
+**Unmanaged-directory protection**: if the target directory exists but has no getskill install record (a manually placed skill), deletion is refused by default with `UNMANAGED_SKILL`; pass `--force` explicitly to confirm:
 
 ```bash
-getskill inspect <技能名称>
+getskill uninstall <skill-name> --force
 ```
 
-输出示例：
+`uninstall --dry-run` previews this protection faithfully: unmanaged directories return `action: "blocked"`, `ok: false` and exit non-zero.
 
-```
-技能名称: pdf-toolkit
-本地目录: pdf-toolkit
-目标 Agent: claude (Claude Code)
-已安装: 是
-已缓存: 是
-技能路径: C:\Users\<用户名>\.claude\skills\pdf-toolkit
-技能目录: C:\Users\<用户名>\.claude\skills
-缓存目录: C:\Users\<用户名>\.getskill\cache\pdf-toolkit
-解压路径: C:\Users\<用户名>\.getskill\cache\pdf-toolkit\pdf-toolkit
-最后动作: install
-版本: 1.0.0
+### Inspect install state
+
+```bash
+getskill inspect <skill-name>
 ```
 
-### 列出本地技能
+Sample output:
+
+```
+Skill name: pdf-toolkit
+Local directory: pdf-toolkit
+Target agent: claude (Claude Code)
+Installed: yes
+Cached: yes
+Skill path: C:\Users\<user>\.claude\skills\pdf-toolkit
+Skills directory: C:\Users\<user>\.claude\skills
+Cache directory: C:\Users\<user>\.getskill\cache\pdf-toolkit
+Extraction path: C:\Users\<user>\.getskill\cache\pdf-toolkit\pdf-toolkit
+Last action: install
+Version: 1.0.0
+```
+
+### List local skills
 
 ```bash
 getskill list
 ```
 
-返回当前 Agent 技能目录下的技能目录名称列表：
+Lists the skill directory names under the current agent's skills directory:
 
 ```
-本地已安装的技能 (1) · Agent: claude · 目录: C:\Users\<用户名>\.claude\skills
+Locally installed skills (1) · Agent: claude · Directory: C:\Users\<user>\.claude\skills
 1. pdf-toolkit
 ```
 
-### --json 结果信封与错误码（面向 Agent）
+### --json result envelopes and error codes (agent-facing)
 
-**所有命令**均支持 `--json`（含 `path` / `agents` / `config` / `clean` / `status` / `--version`；`--help --json` 输出机器可读命令表）：stdout 只输出最终 JSON，过程日志全部走 stderr。
+**Every command** supports `--json` (including `path` / `agents` / `config` / `clean` / `status` / `--version`; `--help --json` emits a machine-readable command table): stdout carries only the final JSON, all progress logs go to stderr.
 
 ```bash
-getskill status --json                 # 一次返回门禁/目录/索引缓存/已装技能/失效记录/锁状态
+getskill status --json                 # one-shot gate/directories/index cache/installed skills/stale records/lock state
 getskill install pdf-toolkit --json
-# { "command": "install", "status": "installed" | "skipped", "skill": "<规范 id>",
+# { "command": "install", "status": "installed" | "skipped", "skill": "<canonical id>",
 #   "version": "...", "up_to_date": false, "install_dir": "...", "files": [...],
 #   "local_modified": false, "warnings": [], "index": { "fetched_at", "source", "stale", "hash" },
-#   "skill_md_path": "...", "next_step": "...", "reload_command": null, "reloaded": null }
+#   "skill_md_path": "...", "next_step": "...", "reload_command": null, "reloaded": null,
+#   "maintenance": { "when": "after_task", "message": "...", "steps": [ { "command", "purpose" }, ... ] },
+#   "habit_skill": { "id": "search-skills-first", "command": "...", "why": "..." } }  # only when the habit skill is not installed yet
 
-getskill install a b c --json          # 批量: { command, total, succeeded, failed, results: [...] }
-getskill install pdf-toolkit --dry-run --json   # 只读预演计划：不下载、不写任何文件（含索引缓存），
-                                               # 门禁与真实安装一致（TARGET_NOT_CONFIGURED / UNMANAGED_SKILL）
+getskill install a b c --json          # batch: { command, total, succeeded, failed, results: [...] }
+getskill install pdf-toolkit --dry-run --json   # read-only plan: no downloads, no files written (incl. index cache),
+                                               # same gates as a real install (TARGET_NOT_CONFIGURED / UNMANAGED_SKILL)
 getskill update pdf-toolkit --json     # status: "updated" | "up_to_date"
-getskill update --all --json           # { command, all: true, total, succeeded, skipped, failed, pruned, results }
-                                       # 每项含 status: updated/up_to_date/stale/missing/failed 与 code；有失败时退出码非零
-getskill uninstall pdf-toolkit --json  # status: "removed" | "not_installed"（未安装不再误报 removed）
+getskill update --all --json           # { command, all: true, total, succeeded, skipped, failed, pruned,
+                                       #   reload_command, reloaded, maintenance, results }
+                                       # each item has status: updated/up_to_date/stale/missing/failed and code; non-zero exit on any failure
+                                       # triggers one host reload when any skill was actually updated (same as single install/update)
+getskill uninstall pdf-toolkit --json  # status: "removed" | "not_installed" (never reports removed when nothing was installed)
 getskill list --json                   # { command, agent, skills_dir, count, skills: [{name,version,managed,...}], names }
-getskill inspect pdf-toolkit --json    # { command, ...安装/缓存/版本状态, local_modified }
-getskill search "pdf merge" --json     # 多词 AND 匹配；信封含 total/page/limit/has_more/index
+getskill inspect pdf-toolkit --json    # { command, ...install/cache/version state, local_modified }
+getskill search "pdf merge" --json     # multi-word AND matching; envelope has total/page/limit/has_more/index
+getskill index --category <category> --json # compact list; envelope likewise has total/page/limit/has_more/index
 ```
 
-出错时（任何命令，包括未知命令/未知选项/非法数值）`--json` 输出错误信封并以非零码退出：
+On any error (any command, including unknown commands/options/invalid numbers) `--json` emits an error envelope and exits non-zero:
 
 ```json
 {
@@ -324,165 +363,217 @@ getskill search "pdf merge" --json     # 多词 AND 匹配；信封含 total/pag
     "skill": "pdf-toolki",
     "error": {
         "code": "SKILL_NOT_FOUND",
-        "message": "技能不存在: …（是否想使用: pdf-toolkit？）",
+        "message": "Skill not found: … (did you mean: pdf-toolkit?)",
         "suggestions": ["pdf-toolkit"]
     }
 }
 ```
 
-| code                    | 含义                                                                        |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `NETWORK_ERROR`         | 网络/站点不可用（无缓存可回退）、跨域技能包被拒                             |
-| `SKILL_NOT_FOUND`       | 索引中不存在该技能（附 `suggestions` 相近名称建议）                         |
-| `VERSION_NOT_AVAILABLE` | 站点仅提供最新版本，`--version` 指定的版本不可用                            |
-| `TARGET_NOT_CONFIGURED` | 技能目录仅来自自动识别，需显式指定 agent/skills-dir                         |
-| `STATE_LOCKED`          | 状态文件被其他进程占用（`state.json.lock`），稍后重试                       |
-| `INVALID_ARGS`          | 未知命令/选项、参数缺失或非法数值、不安全技能名                             |
-| `AMBIGUOUS_SKILL`       | 名称归一化后匹配多个不同技能，需使用完整 id                                 |
-| `EXTRACT_ERROR`         | 技能包解压失败（损坏/CRC 不符/超限/含符号链接）                             |
-| `PACKAGE_INVALID`       | 技能包缺少技能 .md 文件，包无效                                             |
-| `UNMANAGED_SKILL`       | 目标目录无安装记录（手工技能）：卸载或 install/update 覆盖需 `--force` 确认 |
-| `UNKNOWN_ERROR`         | 其他未分类错误                                                              |
+| code                    | Meaning                                                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `NETWORK_ERROR`         | Network/site unavailable (no cache to fall back to), or a cross-origin skill package refused                    |
+| `SKILL_NOT_FOUND`       | Skill not in the index (with `suggestions` of similar names)                                                    |
+| `VERSION_NOT_AVAILABLE` | The site only serves the latest version; the `--version` requested is unavailable                               |
+| `TARGET_NOT_CONFIGURED` | Skills directory comes only from auto-detection; set agent/skills-dir explicitly                                |
+| `STATE_LOCKED`          | State file locked by another process (`state.json.lock`); retry later                                           |
+| `INVALID_ARGS`          | Unknown command/option, missing argument, invalid number, or unsafe skill name                                  |
+| `AMBIGUOUS_SKILL`       | Normalized name matches multiple distinct skills; use the full id                                               |
+| `EXTRACT_ERROR`         | Skill package extraction failed (corrupt/CRC mismatch/over limits/contains symlinks)                            |
+| `PACKAGE_INVALID`       | Skill package lacks the skill .md file; package invalid                                                         |
+| `UNMANAGED_SKILL`       | Target directory has no install record (manual skill): uninstall or install/update overwrite requires `--force` |
+| `UNKNOWN_ERROR`         | Other uncategorized errors                                                                                      |
 
-其他契约要点：
+Other contract points:
 
-- 版本比较采用 semver（`1.10.0 > 1.9.0`，预发布版低于同号正式版）：本地版本不低于站点版本时 `suggested_action=skip`，install/update 跳过，不会静默降级；显式 `--version` 指定旧版本才允许降级。非 semver 版本（如 `unknown`）视为低于任何正式版本，会触发一次更新修正。
-- 技能名称大小写不敏感：安装使用索引规范 id，uninstall/inspect 按 state 键与真实目录名解析。
-- install/update 成功后按信封 `next_step` 阅读 `skill_md_path`；配置了重载命令（预设或 `GETSKILL_RESTART_CMD`）时会自动执行并回显 `reloaded`（Windows 上通过 shell 执行，`.cmd` shim 可用；命令超时默认 60 秒）。
-- 覆盖被本地修改过的技能前会告警，信封 `local_modified=true`（安装时记录内容哈希，按原始字节计算）。
-- install/update 信封含 `warnings[]`：跳过符号链接/超大文件、包体积与索引声明不一致等非致命警告，Agent 应检查。
-- `update --all` 对「记录在、目录被手动删」的技能报 `missing` 并跳过，不会静默重装；`update --all --dry-run` 与真实执行语义一致（仅 `SKILL_NOT_FOUND` 视为 stale，其他错误按失败预演并非零退出）。
-- **dry-run 诚实性**：install/update/uninstall 的 `--dry-run` 与真实执行受同一门禁（`TARGET_NOT_CONFIGURED` / `UNMANAGED_SKILL`），被拒项返回 `ok: false`（`action: "blocked"`）并以非零码退出；预演不写任何文件，连索引缓存也不落盘。
-- `status --json` 附 `cli_version` / `lock_pid` / `lock_stale`；`clean --dry-run` 返回 `would_remove` 路径列表而不删除。
-- 全局 `--timeout <ms>` 调整网络超时（默认 60000）；`--` 之后全部视为位置参数。信封只增字段不删字段。
+- Version comparison uses semver (`1.10.0 > 1.9.0`; prereleases rank below the same-numbered release): when the local version is at least the site version, `suggested_action=skip` and install/update skip — no silent downgrades; only an explicit `--version` pointing at an older version allows a downgrade. Non-semver versions (e.g. `unknown`) rank below any release and trigger one corrective update.
+- Skill names are case-insensitive: installs use the canonical index id; uninstall/inspect resolve via state keys and real directory names.
+- After a successful install/update, follow the envelope's `next_step` and read `skill_md_path`; when a reload command is configured (agent preset or `GETSKILL_RESTART_CMD`) it runs automatically and the outcome is reported in `reloaded` (executed through a shell on Windows so `.cmd` shims work; default command timeout 60s).
+- Overwriting a locally modified skill emits a warning and sets `local_modified=true` in the envelope (content hashes are recorded at install time, computed over raw bytes).
+- install/update envelopes carry `warnings[]`: non-fatal warnings such as skipped symlinks/oversized files or package size differing from the index declaration — agents should check them.
+- install/update envelopes carry `maintenance` (a post-task cleanup hint): after finishing the user's task the agent should update installed skills (`update --all`), uninstall one-off skills no longer needed (`uninstall`), clean the package cache (`clean --keep-index`), and upgrade the getskill CLI itself (`npm i -g @workskills/getskill@latest`, then confirm with `getskill --version`); text mode prints the same hint after successful installs/updates.
+- install/update envelopes carry `habit_skill` (since 3.8.0) when the installed skill is not `search-skills-first` and that habit skill is not installed yet: a one-time nudge to run `getskill install search-skills-first --json` so skill-search becomes a permanent habit; text mode prints the same tip after a successful install.
+- `update --all` reports skills whose record exists but whose directory was manually deleted as `missing` and skips them — no silent resurrection; `update --all --dry-run` mirrors real execution semantics (only `SKILL_NOT_FOUND` counts as stale; other errors are failed plans with non-zero exit).
+- **Dry-run honesty**: install/update/uninstall `--dry-run` enforces the same gates as real execution (`TARGET_NOT_CONFIGURED` / `UNMANAGED_SKILL`); refused items return `ok: false` (`action: "blocked"`) and exit non-zero; previews write no files at all — not even the index cache.
+- `status --json` adds `cli_version` / `cache_dir` / `lock_pid` / `lock_stale`; `clean --dry-run` returns the `would_remove` path list without deleting.
+- Global `--timeout <ms>` adjusts the network timeout (default 60000); everything after `--` is treated as positional arguments. Envelopes only add fields, never remove them.
 
-仓库内 `skill/getskill/SKILL.md` 提供了可直接发布到注册表的 getskill 工作流技能包，Agent 安装后即可按上述契约自主搜索/安装/更新技能。
+The repository's [skill/getskill/SKILL.md](skill/getskill/SKILL.md) is a ready-to-publish skill package describing the getskill agent workflow; once installed, agents can autonomously search/install/update skills following the contract above.
 
-### 查看路径与配置
+### Paths and configuration
 
 ```bash
-getskill path      # Agent、技能目录、缓存目录、配置文件、状态文件、站点地址
-getskill agents    # 内置 Agent 预设与当前生效项
+getskill path      # agent, skills directory, cache directory, config file, state file, site URL
+getskill agents    # built-in agent presets and the active one
 getskill config get
 ```
 
-### 清理缓存
+### Clean the cache
 
 ```bash
 getskill clean
 ```
 
-清理 ZIP 下载与解压缓存以及技能索引缓存 `skills-index.json`（不影响技能目录中的文件），同时清理旧版本遗留的 `~/.openclaw/skills-cache`。下次搜索会重新下载索引。
+Removes ZIP download/extraction caches and the skill index cache `skills.json` / `skills-hash.json` (files in skills directories are untouched), plus the legacy `~/.openclaw/skills-cache` left by older versions. The next search re-downloads the index.
 
-> **误删保护**：若缓存目录（或旧版遗留缓存目录）**等于或包含**当前技能目录（`cache-dir` 误配置），`clean` 会直接拒绝执行并报 `INVALID_ARGS`（`--dry-run` 同样拒绝），避免把已安装技能当作缓存删掉；请用 `getskill config set cache-dir <独立目录>` 调整后重试。
+> **Accidental-deletion protection**: if the cache directory (or a legacy cache directory) **equals or contains** the current skills directory (a misconfigured `cache-dir`), `clean` refuses to run and reports `INVALID_ARGS` (`--dry-run` refuses too), so installed skills are never deleted as "cache"; fix it with `getskill config set cache-dir <separate-directory>` and retry.
 
 ```bash
-getskill clean --keep-index   # 保留索引缓存，只清理技能包缓存
-getskill clean --dry-run      # 预演：列出将删除的路径（--json 返回 would_remove），不执行删除
+getskill clean --keep-index   # keep the index cache, clean only skill package caches
+getskill clean --dry-run      # preview: list paths that would be removed (--json returns would_remove), delete nothing
 ```
 
-### 帮助与版本
+### Help and version
 
 ```bash
 getskill --help
 getskill --version
 ```
 
-## 安全边界
+### MCP server (Model Context Protocol)
 
-getskill 会下载并解压远程内容、删除本地目录，因此内置以下防护（3.2.1 起，3.3.x 持续加固）：
+`getskill mcp` starts a zero-dependency MCP stdio server (hand-written JSON-RPC 2.0, line-delimited JSON over stdin/stdout — no `@modelcontextprotocol/sdk`). The tools reuse the exact same CLI logic and gates; stdout carries only protocol responses (all progress logs go to stderr), and the server exits cleanly when stdin closes.
 
-- **同源下载策略**：技能包地址必须与索引源（`base-url`）同源；索引中指向其他域名的包默认拒绝下载（`NETWORK_ERROR`）。下载/请求的**每一跳重定向**都执行同一策略（防 302 绕过跨域拒绝）。确认信任该来源时设置 `GETSKILL_ALLOW_CROSS_ORIGIN=1` 放行。`search`/`show` 仅展示 URL，不受影响。
-- **传输安全**：拒绝 HTTPS→HTTP 的降级重定向；非本机回环地址的明文 HTTP 下载会给出告警。响应体积上限：索引等文本 10MB，技能包下载 100MB。文本响应按字节收集后统一 UTF-8 解码（防多字节字符跨 chunk 损坏）。
-- **解压防护**：zip 单文件解压上限 20MB、总量 200MB（防解压炸弹，`inflateRawSync` 带 `maxOutputLength`）；逐条目 CRC32 校验；拒绝符号链接条目；条目路径段拒绝绝对路径、`..`、盘符/NTFS 备用数据流字符（`:`）、Windows 保留设备名（CON/NUL/COM1-9/LPT1-9）、控制字符与结尾点/空格。
-- **技能名校验**：install/update/uninstall/inspect 入口即拒绝不安全名称（`..`、`.`、`CON` 等，`INVALID_ARGS`）；安装/卸载目标路径必须严格位于技能目录下一层（纵深防御）。
-- **删除保护**：卸载无安装记录的手工技能目录默认拒绝（`UNMANAGED_SKILL`，需 `--force`）；install/update 覆盖无安装记录的手工目录同样默认拒绝（`--force` 确认）；state 记录中的解压路径（`repoPath`）只有严格位于缓存根目录或 `~/.getskill` 之内（不含根目录本身、且不包含技能目录）才允许删除；`clean` 在缓存目录等于或包含技能目录时直接拒绝（防误删已安装技能）。
-- **状态文件健壮性**：`state.json` 原子写（tmp+rename）；损坏时告警并备份为 `state.json.corrupt-<时间戳>` 后按空状态继续；残留锁通过 rename 认领回收，避免并发互删。
-- **并发安全**：同技能并发安装使用唯一临时 zip/解压目录名，互不覆盖；「复制文件+写 state」整体持锁。
-- **重载命令**：仅执行用户显式配置的重载命令（Agent 预设或 `GETSKILL_RESTART_CMD`），默认 60 秒超时（`GETSKILL_RESTART_TIMEOUT_MS` 可调），输出捕获上限 1MB。
+Tools exposed via `tools/list`:
 
-## 配置
+| Tool               | Purpose                                                                                                                    |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `getskill_search`  | Search the registry (`query` required; `limit` default 10 max 50, `page` default 1). Candidates only — never auto-installs |
+| `getskill_show`    | Full SKILL.md preview before installing (remote first, local fallback)                                                     |
+| `getskill_install` | Install a skill (`skill` required, `force` optional); same fail-closed `TARGET_NOT_CONFIGURED` gate as the CLI             |
+| `getskill_update`  | Update one skill (`skill`) or all installed skills (`all: true`)                                                           |
+| `getskill_status`  | One-shot status: target directory, index freshness, installed skills, CLI version                                          |
 
-配置项保存在 `~/.getskill/config.json`（可用 `GETSKILL_HOME` 改变该目录位置）。
+Install/update results carry the same envelopes as `--json` (`skill_md_path` / `next_step` / `maintenance`, plus the `habit_skill` nudge); after installing, the agent must read the full SKILL.md and follow it. Business failures return `isError: true` with the standard error envelope JSON.
+
+Claude Code:
 
 ```bash
-getskill config get                 # 查看全部配置项及其来源
-getskill config get <key>           # 查看单个配置项
-getskill config set <key> <value>   # 保存配置项
-getskill config unset <key>         # 删除配置项，恢复自动识别/默认值
-getskill config path                # 显示配置文件路径
-getskill config agents              # 列出支持的 Agent
+claude mcp add getskill -- npx -y @workskills/getskill@latest mcp
 ```
 
-可用配置项：
+Claude Desktop / Cursor (`mcpServers` config):
 
-| key          | 说明                                 | 示例                                                  |
-| ------------ | ------------------------------------ | ----------------------------------------------------- |
-| `base-url`   | 技能索引站点地址                     | `getskill config set base-url https://your-index.com` |
-| `agent`      | 目标 Agent（预设名或 `auto`）        | `getskill config set agent cursor`                    |
-| `skills-dir` | 任意自定义技能目录（优先于 `agent`） | `getskill config set skills-dir ~/.my-agent/skills`   |
-| `cache-dir`  | 下载/解压缓存目录                    | `getskill config set cache-dir ~/.cache/getskill`     |
+```json
+{
+    "mcpServers": {
+        "getskill": {
+            "command": "npx",
+            "args": ["-y", "@workskills/getskill@latest", "mcp"]
+        }
+    }
+}
+```
 
-兼容旧写法：`getskill config set <URL>` 等价于 `getskill config set base-url <URL>`。
+A hosted remote MCP endpoint is live at `https://getskill.bot/api/mcp` (stateless streamable HTTP) with read-only tools (`search_skills` / `show_skill` / `install_instructions`). The remote server is read-only; the local stdio server is the one that can actually install skills.
 
-`config get` 输出示例：
+### Claude Code plugin
+
+This repo doubles as a Claude Code plugin marketplace (`.claude-plugin/marketplace.json` + `plugins/getskill/`): the `/getskill <task keywords or skill id>` command plus the `search-skills-first` habit skill (search GetSkill before every task).
 
 ```
-base-url: https://getskill.work
-  来源: 默认值，未保存，使用默认站点
+/plugin marketplace add work-skills/getskill
+/plugin install getskill@getskill
+/getskill pdf report
+```
+
+Requires Node.js >= 18 (the plugin drives this CLI via npx). See `plugins/README.md`.
+
+## Security boundaries
+
+getskill downloads and extracts remote content and deletes local directories, so it ships with the following protections (since 3.2.1, continuously hardened through 3.3.x):
+
+- **Same-origin download policy**: skill package URLs must be same-origin with the index source (`base-url`), or a subdomain of the index host with the same protocol/port (e.g. the `zip.getskill.bot` storage subdomain of `getskill.bot`); packages pointing at other domains are refused by default (`NETWORK_ERROR`). The policy is enforced on **every redirect hop** of downloads/requests (preventing 302-based cross-origin bypass). Set `GETSKILL_ALLOW_CROSS_ORIGIN=1` to allow a source you explicitly trust. `search`/`show` only display URLs and are unaffected.
+- **Transport security**: HTTPS→HTTP downgrade redirects are refused; plaintext HTTP downloads to non-loopback addresses emit a warning. Response size caps: 10MB for text such as the index, 100MB for skill package downloads. Text responses are collected as bytes and decoded as UTF-8 once (preventing multi-byte characters split across chunks).
+- **Extraction hardening**: per-file extraction cap 20MB, total 200MB (zip-bomb protection; `inflateRawSync` with `maxOutputLength`); per-entry CRC32 verification; symlink entries rejected; entry path segments reject absolute paths, `..`, drive letters/NTFS alternate-data-stream characters (`:`), Windows reserved device names (CON/NUL/COM1-9/LPT1-9), control characters, and trailing dots/spaces.
+- **Skill-name validation**: install/update/uninstall/inspect reject unsafe names at the entry point (`..`, `.`, `CON`, etc. → `INVALID_ARGS`); install/uninstall target paths must sit strictly one level under the skills directory (defense in depth).
+- **Deletion protection**: uninstalling a manual skill directory without an install record is refused by default (`UNMANAGED_SKILL`, requires `--force`); install/update overwriting such directories is likewise refused by default (`--force` to confirm); extraction paths recorded in state (`repoPath`) may only be deleted when strictly inside the cache root or `~/.getskill` (excluding the roots themselves, and never containing the skills directory); `clean` refuses outright when the cache directory equals or contains the skills directory (protecting installed skills).
+- **State-file robustness**: `state.json` is written atomically (tmp+rename); on corruption it warns, backs up to `state.json.corrupt-<timestamp>`, and continues with an empty state; stale locks are reclaimed via rename claiming to avoid concurrent mutual deletion.
+- **Concurrency safety**: concurrent installs of the same skill use unique temporary zip/extraction directory names and never overwrite each other; "copy files + write state" holds the lock as a whole.
+- **Reload command**: only an explicitly user-configured reload command runs (agent preset or `GETSKILL_RESTART_CMD`), with a default 60s timeout (`GETSKILL_RESTART_TIMEOUT_MS` adjustable) and a 1MB output capture cap.
+
+## Configuration
+
+Settings are stored in `~/.getskill/config.json` (relocate that directory with `GETSKILL_HOME`).
+
+```bash
+getskill config get                 # show all settings and their sources
+getskill config get <key>           # show one setting
+getskill config set <key> <value>   # save a setting
+getskill config unset <key>         # remove a setting, restoring auto-detection/defaults
+getskill config path                # show the config file path
+getskill config agents              # list supported agents
+```
+
+Available settings:
+
+| key          | Description                                     | Example                                               |
+| ------------ | ----------------------------------------------- | ----------------------------------------------------- |
+| `base-url`   | Skill index site URL                            | `getskill config set base-url https://your-index.com` |
+| `agent`      | Target agent (preset name or `auto`)            | `getskill config set agent cursor`                    |
+| `skills-dir` | Any custom skills directory (overrides `agent`) | `getskill config set skills-dir ~/.my-agent/skills`   |
+| `cache-dir`  | Download/extraction cache directory             | `getskill config set cache-dir ~/.cache/getskill`     |
+
+Legacy shorthand: `getskill config set <URL>` is equivalent to `getskill config set base-url <URL>`.
+
+Sample `config get` output:
+
+```
+base-url: https://getskill.bot
+  Source: default; Not saved; using the default site
 agent: claude (Claude Code)
-  来源: 配置文件，已保存: claude
-skills-dir: C:\Users\<用户名>\.claude\skills
-  来源: 配置文件，未单独保存，由 agent 推导
-cache-dir: C:\Users\<用户名>\.getskill\cache
-  来源: 默认值，未保存，使用默认缓存目录
-配置文件: C:\Users\<用户名>\.getskill\config.json
-状态文件: C:\Users\<用户名>\.getskill\state.json
+  Source: config file; Saved: claude
+skills-dir: C:\Users\<user>\.claude\skills
+  Source: config file; Not saved separately; derived from agent
+cache-dir: C:\Users\<user>\.getskill\cache
+  Source: default; Not saved; using the default cache directory
+Config file: C:\Users\<user>\.getskill\config.json
+State file: C:\Users\<user>\.getskill\state.json
 ```
 
-### 环境变量
+### Environment variables
 
-| 变量                             | 作用                                              |
-| -------------------------------- | ------------------------------------------------- |
-| `GETSKILL_BASE_URL`              | 覆盖索引站点地址                                  |
-| `GETSKILL_AGENT`                 | 覆盖目标 Agent（预设名或 `auto`）                 |
-| `GETSKILL_SKILLS_DIR`            | 覆盖技能目录（任意 Agent）                        |
-| `GETSKILL_CACHE_DIR`             | 覆盖缓存目录                                      |
-| `GETSKILL_HOME`                  | 覆盖 `~/.getskill`（配置/状态/缓存的根目录）      |
-| `GETSKILL_STATE_FILE`            | 覆盖安装记录文件路径                              |
-| `GETSKILL_RESTART_CMD`           | 安装/更新后执行的重载命令（任意 Agent 均可用）    |
-| `GETSKILL_LOG_LEVEL`             | 日志级别：`silent`/`error`/`warn`/`info`/`debug`  |
-| `GETSKILL_STATE_LOCK_TIMEOUT_MS` | 状态文件锁等待超时（默认 5000 毫秒）              |
-| `GETSKILL_ALLOW_CROSS_ORIGIN`    | 设为 `1` 允许下载与索引不同源的技能包（默认拒绝） |
-| `GETSKILL_RESTART_TIMEOUT_MS`    | 重载命令执行超时（默认 60000 毫秒）               |
+| Variable                         | Effect                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `GETSKILL_BASE_URL`              | Override the index site URL                                                                    |
+| `GETSKILL_AGENT`                 | Override the target agent (preset name or `auto`)                                              |
+| `GETSKILL_SKILLS_DIR`            | Override the skills directory (any agent)                                                      |
+| `GETSKILL_CACHE_DIR`             | Override the cache directory                                                                   |
+| `GETSKILL_HOME`                  | Override `~/.getskill` (root for config/state/cache)                                           |
+| `GETSKILL_STATE_FILE`            | Override the install-record file path                                                          |
+| `GETSKILL_RESTART_CMD`           | Reload command run after install/update (works for any agent)                                  |
+| `GETSKILL_LOG_LEVEL`             | Log level: `silent`/`error`/`warn`/`info`/`debug`                                              |
+| `GETSKILL_STATE_LOCK_TIMEOUT_MS` | State-file lock wait timeout (default 5000 ms)                                                 |
+| `GETSKILL_ALLOW_CROSS_ORIGIN`    | Set to `1` to allow skill packages from a different origin than the index (refused by default) |
+| `GETSKILL_RESTART_TIMEOUT_MS`    | Reload command timeout (default 60000 ms)                                                      |
 
-Bash / zsh：
+Bash / zsh:
 
 ```bash
 GETSKILL_SKILLS_DIR=~/.my-agent/skills getskill install pdf-toolkit
 ```
 
-Windows PowerShell：
+Windows PowerShell:
 
 ```powershell
 $env:GETSKILL_SKILLS_DIR = "$HOME\.my-agent\skills"; getskill install pdf-toolkit
 ```
 
-### 优先级
+### Precedence
 
-命令行参数（`--agent` / `--skills-dir` / `--cache-dir` / `--base-url`） > 环境变量 > 配置文件 > 自动识别 / 默认值。
+CLI flags (`--agent` / `--skills-dir` / `--cache-dir` / `--base-url`) > environment variables > config file > auto-detection / defaults.
 
-## 目录结构
+## Directory layout
 
 ```
 ~/.getskill/
-├── config.json          # 持久化配置
-├── state.json           # 安装记录（技能名、版本、安装目录）
+├── config.json          # persisted configuration
+├── state.json           # install records (skill name, version, install directory)
 └── cache/
-    ├── skills-index.json # 技能索引缓存（manifest 哈希校验）
-    └── pdf-toolkit/      # ZIP 解压后的技能包内容
+    ├── skills.json       # full skill index cache (the skills array of the site's skills.json)
+    ├── skills-hash.json  # index hash record (manifest hash verification)
+    └── pdf-toolkit/      # extracted skill package contents
 
-~/.claude/skills/        # 当前 Agent 的技能目录（随 agent/skills-dir 配置变化）
+~/.claude/skills/        # the current agent's skills directory (varies with agent/skills-dir)
 └── pdf-toolkit/
     └── SKILL.md
 ```

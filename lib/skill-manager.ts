@@ -15,6 +15,7 @@ import {
     fetchSkillsIndex,
     findSkillIndexEntry,
     getSkillPackageUrl,
+    matchSkillIndexEntry,
     normalizeSkillIndexKey
 } from './network';
 import {
@@ -61,9 +62,25 @@ function assertVersionAvailable(
     if (requestedVersion !== entry.version) {
         throw new GetSkillError(
             'VERSION_NOT_AVAILABLE',
-            `技能 ${entry.id} 不提供版本 ${requestedVersion}，站点当前仅提供最新版本 ${entry.version}`
+            `Skill ${entry.id} does not offer version ${requestedVersion}; the site currently provides only the latest version ${entry.version}`
         );
     }
+}
+
+/**
+ * 解析索引条目：调用方已传入匹配的预解析 entry 时直接复用
+ * （update --all 批量拉取索引后透传，避免逐技能重复探测 manifest），
+ * 否则按名称在线查找。
+ */
+async function resolveSkillEntry(
+    skillName: string,
+    forceRefresh: boolean,
+    presetEntry?: SkillIndexEntry
+): Promise<SkillIndexEntry | null> {
+    if (presetEntry && matchSkillIndexEntry([presetEntry], skillName)) {
+        return presetEntry;
+    }
+    return findSkillIndexEntry(skillName, { forceRefresh });
 }
 
 export async function fetchSkillToCache(
@@ -71,13 +88,15 @@ export async function fetchSkillToCache(
     options: DownloadOptions = {}
 ): Promise<FetchSkillToCacheResult> {
     const normalizedSkillName = normalizeCliSkillArgument(skillName);
-    const entry = await findSkillIndexEntry(normalizedSkillName, {
-        forceRefresh: options.refresh === true
-    });
+    const entry = await resolveSkillEntry(
+        normalizedSkillName,
+        options.refresh === true,
+        options.entry
+    );
     if (!entry) {
         throw new GetSkillError(
             'SKILL_NOT_FOUND',
-            `技能不存在: ${normalizedSkillName}，请先使用 getskill search <关键词> 查询可用技能`
+            `Skill not found: ${normalizedSkillName}. Run getskill search <keyword> to list available skills`
         );
     }
 
@@ -106,18 +125,18 @@ export async function fetchSkillToCache(
     assertPackageUrlAllowed(downloadUrl);
 
     const warnings: string[] = [];
-    logger.info(`下载技能包: ${downloadUrl}`);
+    logger.info(`Downloading skill package: ${downloadUrl}`);
     const receivedBytes = await downloadFile(downloadUrl, zipPath);
     if (
         typeof entry.size === 'number' &&
         entry.size > 0 &&
         receivedBytes !== entry.size
     ) {
-        const message = `技能包体积与索引声明不一致（声明 ${entry.size} bytes，实际 ${receivedBytes} bytes）: ${entry.id}`;
+        const message = `Skill package size differs from the index declaration (declared ${entry.size} bytes, received ${receivedBytes} bytes): ${entry.id}`;
         logger.warn(message);
         warnings.push(message);
     }
-    logger.info(`下载完成 (${receivedBytes} bytes)，正在解压...`);
+    logger.info(`Download complete (${receivedBytes} bytes); extracting...`);
 
     try {
         ensureDirectoryExists(tempExtractDir);
@@ -141,7 +160,7 @@ export async function fetchSkillToCache(
     }
 
     const repoPath = resolveSkillRoot(cachePath);
-    logger.info(`技能包已解压: ${repoPath}`);
+    logger.info(`Skill package extracted: ${repoPath}`);
     return { repoPath, cachePath, entry, warnings };
 }
 
@@ -172,18 +191,20 @@ export async function restartAgentGateway(): Promise<RestartAgentResult> {
         return { attempted: false, ok: false, command: null };
     }
 
-    logger.info(`尝试执行: ${restartCommand}`);
+    logger.info(`Running: ${restartCommand}`);
 
     try {
         await executeCommand(restartCommand);
-        logger.info('Agent 服务重启成功，新技能应已生效。');
+        logger.info(
+            'Agent service restarted successfully; the new skill should now be active.'
+        );
         return { attempted: true, ok: true, command: restartCommand };
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         logger.warn(
-            `自动执行 "${restartCommand}" 失败，请手动重启 Agent 以加载新技能。`
+            `Automatic execution of "${restartCommand}" failed; restart the agent manually to load the new skill.`
         );
-        logger.warn(`失败原因: ${message}`);
+        logger.warn(`Failure reason: ${message}`);
         return { attempted: true, ok: false, command: restartCommand };
     }
 }
@@ -200,7 +221,7 @@ function detectLocalModification(
     const modified = currentHash !== null && currentHash !== record.contentHash;
     if (modified) {
         logger.warn(
-            `检测到本地修改: ${skillDir} 的内容与安装时记录不一致，本次安装/更新将覆盖本地改动`
+            `Local modifications detected: contents of ${skillDir} differ from the install-time record; this install/update will overwrite local changes`
         );
     }
     return modified;
@@ -219,7 +240,7 @@ function assertManagedOrForced(
     if (fs.existsSync(skillDir) && !managed && force !== true) {
         throw new GetSkillError(
             'UNMANAGED_SKILL',
-            `技能目录 ${skillDir} 已存在且不由 getskill 管理（无安装记录），为保护手工放置的内容已拒绝覆盖。确认覆盖请使用 --force，或先手动清理该目录`
+            `Skill directory ${skillDir} already exists and is not managed by getskill (no install record); overwrite refused to protect manually placed content. Use --force to confirm, or clean up the directory manually first`
         );
     }
 }
@@ -254,17 +275,19 @@ export async function downloadSkill(
     options: DownloadOptions = {}
 ): Promise<DownloadResult> {
     assertExplicitSkillsDir();
-    logger.info(`下载技能: ${skillName}...`);
+    logger.info(`Downloading skill: ${skillName}...`);
     const normalizedSkillName = normalizeCliSkillArgument(skillName);
     const requestedVersion = options.version?.trim();
 
-    const entry = await findSkillIndexEntry(normalizedSkillName, {
-        forceRefresh: options.refresh === true
-    });
+    const entry = await resolveSkillEntry(
+        normalizedSkillName,
+        options.refresh === true,
+        options.entry
+    );
     if (!entry) {
         throw new GetSkillError(
             'SKILL_NOT_FOUND',
-            `技能不存在: ${normalizedSkillName}，请先使用 getskill search <关键词> 查询可用技能`
+            `Skill not found: ${normalizedSkillName}. Run getskill search <keyword> to list available skills`
         );
     }
     assertVersionAvailable(entry, requestedVersion);
@@ -290,7 +313,7 @@ export async function downloadSkill(
 
     if (options.force !== true && alreadySatisfied) {
         logger.info(
-            `技能 ${entry.id} 已安装且版本不低于站点版本 (${record?.version})，跳过重复安装。如需强制重装请使用 --force`
+            `Skill ${entry.id} is already installed at a version no lower than the site version (${record?.version}); skipping reinstall. Use --force to reinstall anyway`
         );
         return {
             skillName: entry.id,
@@ -308,7 +331,7 @@ export async function downloadSkill(
     const localModified = detectLocalModification(record, skillDir);
     const { repoPath, warnings: fetchWarnings } = await fetchSkillToCache(
         entry.id,
-        { version: requestedVersion }
+        { version: requestedVersion, entry }
     );
     const { files: copiedFiles, warnings: installWarnings } =
         await installFromCache(
@@ -319,7 +342,9 @@ export async function downloadSkill(
             entry.version
         );
 
-    logger.info(`技能 ${entry.id} (v${entry.version}) 安装成功！`);
+    logger.info(
+        `Skill ${entry.id} (v${entry.version}) installed successfully!`
+    );
     return {
         skillName: entry.id,
         repoPath,
@@ -338,16 +363,19 @@ export async function updateSkill(
     assertExplicitSkillsDir();
     const normalizedSkillName = normalizeCliSkillArgument(skillName);
     const requestedVersion = options.version?.trim();
-    logger.info(`正在更新技能: ${normalizedSkillName}...`);
+    logger.info(`Updating skill: ${normalizedSkillName}...`);
 
-    // update 语义是检查在线最新版本，强制刷新索引（每进程最多一次下载）
-    const entry = await findSkillIndexEntry(normalizedSkillName, {
-        forceRefresh: true
-    });
+    // update 语义是检查在线最新版本，强制刷新索引（每进程最多一次下载）；
+    // update --all 已批量拉取索引时透传 entry，跳过重复探测
+    const entry = await resolveSkillEntry(
+        normalizedSkillName,
+        true,
+        options.entry
+    );
     if (!entry) {
         throw new GetSkillError(
             'SKILL_NOT_FOUND',
-            `技能不存在: ${normalizedSkillName}，无法更新`
+            `Skill not found: ${normalizedSkillName}; cannot update`
         );
     }
     assertVersionAvailable(entry, requestedVersion);
@@ -372,7 +400,7 @@ export async function updateSkill(
 
     if (alreadyLatest) {
         logger.info(
-            `技能 ${entry.id} 已是最新版本 (${record?.version})，无需更新`
+            `Skill ${entry.id} is already up to date (${record?.version}); no update needed`
         );
         return {
             skillName: entry.id,
@@ -387,14 +415,14 @@ export async function updateSkill(
 
     if (record) {
         logger.info(
-            `发现新版本: ${record.version || 'unknown'} -> ${entry.version}`
+            `New version available: ${record.version || 'unknown'} -> ${entry.version}`
         );
     }
 
     const localModified = detectLocalModification(record, skillDir);
     const { repoPath, warnings: fetchWarnings } = await fetchSkillToCache(
         entry.id,
-        { version: requestedVersion }
+        { version: requestedVersion, entry }
     );
     const { files: copiedFiles, warnings: installWarnings } =
         await installFromCache(
@@ -405,7 +433,7 @@ export async function updateSkill(
             entry.version
         );
 
-    logger.info(`技能 ${entry.id} 更新成功！`);
+    logger.info(`Skill ${entry.id} updated successfully!`);
     return {
         skillName: entry.id,
         repoPath,
@@ -428,10 +456,13 @@ export async function updateAllSkills(
         return { results, pruned: [] };
     }
 
-    // 一次性拉取最新索引，用于识别已下架/改名的历史安装记录
+    // 一次性拉取最新索引，用于识别已下架/改名的历史安装记录，
+    // 并透传给逐技能 update，避免每个技能重复探测 manifest
     let indexKeys: Set<string> | null = null;
+    let indexEntries: SkillIndexEntry[] | null = null;
     try {
         const entries = await fetchSkillsIndex({ forceRefresh: true });
+        indexEntries = entries;
         indexKeys = new Set<string>();
         entries.forEach((entry) => {
             indexKeys?.add(normalizeSkillIndexKey(entry.id));
@@ -441,7 +472,9 @@ export async function updateAllSkills(
         });
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        logger.warn(`技能索引获取失败，将逐个尝试更新: ${message}`);
+        logger.warn(
+            `Failed to fetch the skills index; will try updating skills one by one: ${message}`
+        );
     }
 
     const staleSkillNames: string[] = [];
@@ -464,7 +497,7 @@ export async function updateAllSkills(
                     ok: false,
                     skipped: true,
                     status: 'stale',
-                    error: '安装目录已不存在且技能索引中已下架（记录失效，--prune 可清理）'
+                    error: 'Install directory no longer exists and the skill was removed from the index (record is stale; --prune can clean it up)'
                 });
             } else {
                 results.push({
@@ -472,7 +505,7 @@ export async function updateAllSkills(
                     ok: false,
                     skipped: true,
                     status: 'missing',
-                    error: '安装目录已不存在（可能被手动删除），已跳过；如需恢复请执行 getskill install <技能名称>'
+                    error: 'Install directory no longer exists (possibly deleted manually); skipped. Run getskill install <skill> to restore it'
                 });
             }
             continue;
@@ -485,14 +518,20 @@ export async function updateAllSkills(
                 ok: false,
                 skipped: true,
                 status: 'stale',
-                error: '技能索引中已不存在该技能（历史安装记录失效）'
+                error: 'Skill no longer exists in the index (stale install record)'
             });
             continue;
         }
 
         try {
+            // 透传已拉取索引中的匹配条目，updateSkill 不再重复探测 manifest；
+            // 名称歧义时 matchSkillIndexEntry 抛 AMBIGUOUS_SKILL，按失败项上报
+            const presetEntry = indexEntries
+                ? matchSkillIndexEntry(indexEntries, skillName)
+                : null;
             const result = await updateSkill(skillName, {
-                force: options.force
+                force: options.force,
+                entry: presetEntry ?? undefined
             });
             results.push({
                 skillName,
@@ -506,7 +545,8 @@ export async function updateAllSkills(
                 error instanceof Error ? error.message : String(error);
             const code = getErrorCode(error);
             const skipped =
-                code === 'SKILL_NOT_FOUND' || message.includes('技能不存在');
+                code === 'SKILL_NOT_FOUND' ||
+                message.includes('Skill not found');
             if (skipped) {
                 staleSkillNames.push(skillName);
             }
@@ -525,7 +565,7 @@ export async function updateAllSkills(
     if (options.prune && staleSkillNames.length > 0) {
         pruned = pruneInstallState(staleSkillNames);
         if (pruned.length > 0) {
-            logger.info(`已清理失效安装记录: ${pruned.join(', ')}`);
+            logger.info(`Pruned stale install records: ${pruned.join(', ')}`);
         }
     }
 
@@ -540,14 +580,14 @@ export async function uninstallSkill(
     assertExplicitSkillsDir();
     const result = removeInstalledSkill(skillName, options);
     if (result.removedInstall) {
-        logger.info(`已卸载技能目录: ${result.skillDir}`);
+        logger.info(`Uninstalled skill directory: ${result.skillDir}`);
     }
     if (result.removedCache) {
-        logger.info(`已移除缓存仓库: ${result.repoPath}`);
+        logger.info(`Removed cached repository: ${result.repoPath}`);
     }
     if (!result.removedInstall && !result.removedCache) {
         logger.info(
-            `技能 ${result.localSkillName} 未安装（技能目录与缓存均不存在），无需卸载`
+            `Skill ${result.localSkillName} is not installed (neither skill directory nor cache exists); nothing to uninstall`
         );
     }
 

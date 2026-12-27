@@ -2,7 +2,7 @@
 /**
  * 全功能真实 CLI 冒烟测试（发布前验收）。
  * 用法: node test-full-smoke.mjs [技能名]（默认 ads-report，需为站点上体积较小的真实技能）
- * 依赖构建产物 dist/main.js，访问真实站点 getskill.work；
+ * 依赖构建产物 dist/main.js，访问真实站点 getskill.bot；
  * 全程使用临时 HOME/技能目录/缓存目录，不触碰用户配置。
  */
 import { spawn } from 'child_process';
@@ -137,7 +137,7 @@ async function main() {
     await t('无参数输出帮助且 exit 0', async () => {
         const r = await run([]);
         eq(r.code, 0, 'exit');
-        assert(r.stdout.includes('用法'), '帮助文本缺失');
+        assert(r.stdout.includes('Usage'), '帮助文本缺失');
     });
     await t('仅 --json 无命令 → INVALID_ARGS exit 1', async () => {
         const r = await run(['--json']);
@@ -300,6 +300,8 @@ async function main() {
         eq(r.json.mode, 'list', 'mode');
         eq(r.json.total, topCategory.count, 'total');
         assert(r.json.count <= 2, 'count 超限');
+        assert('has_more' in r.json, 'has_more 缺失');
+        eq(r.json.has_more, r.json.count < r.json.total, 'has_more');
     });
     await t('index 不存在的分类 → count 0 + hint', async () => {
         const r = await run(['index', '--category', '不存在分类xyz', '--json']);
@@ -339,6 +341,14 @@ async function main() {
         eq(r.code, 1, 'exit');
         eq(r.json.error.code, 'TARGET_NOT_CONFIGURED', 'code');
     });
+    await t('uninstall --dry-run 门禁与真实 uninstall 一致', async () => {
+        const r = await run(
+            ['uninstall', SKILL, '--dry-run', '--json'],
+            gateEnv
+        );
+        eq(r.code, 1, 'exit');
+        eq(r.json.error.code, 'TARGET_NOT_CONFIGURED', 'code');
+    });
     await t('install --dry-run 只读预演', async () => {
         const r = await run(['install', SKILL, '--dry-run', '--json']);
         eq(r.code, 0, 'exit');
@@ -358,6 +368,12 @@ async function main() {
         assert(r.json.version, 'version 缺失');
         assert(fs.existsSync(r.json.skill_md_path), 'skill_md_path 不存在');
         assert(r.json.next_step, 'next_step 缺失');
+        assert(
+            r.json.maintenance &&
+                r.json.maintenance.when === 'after_task' &&
+                Array.isArray(r.json.maintenance.steps),
+            'maintenance 收尾提示缺失'
+        );
         assert(r.json.index && r.json.index.fetched_at, 'index 元数据缺失');
         assert(Array.isArray(r.json.warnings), 'warnings[] 缺失（N2）');
         installedVersion = r.json.version;
@@ -498,10 +514,18 @@ async function main() {
         eq(r.json.dry_run, true, 'dry_run');
         assert(r.json.results.length >= 1, 'results 为空');
     });
-    await t('update --all 成功 + 计数字段', async () => {
+    await t('update --all 成功 + 计数字段 + 激活/收尾信号', async () => {
         const r = await run(['update', '--all', '--json']);
         eq(r.code, 0, 'exit');
         eq(r.json.failed, 0, 'failed');
+        assert(
+            r.json.maintenance && r.json.maintenance.when === 'after_task',
+            'maintenance 收尾提示缺失'
+        );
+        assert(
+            'reload_command' in r.json && 'reloaded' in r.json,
+            'reload 信号缺失'
+        );
         assert(Array.isArray(r.json.pruned), 'pruned 缺失');
         assert(r.json.index, 'index 元数据缺失');
     });
@@ -630,6 +654,7 @@ async function main() {
         eq(r.json.explicit_target, true, 'explicit_target');
         eq(r.json.state_locked, false, 'state_locked');
         eq(r.json.cli_version, pkg.version, 'cli_version');
+        eq(r.json.cache_dir, cacheDir, 'cache_dir');
         eq(r.json.lock_pid, null, 'lock_pid');
         eq(r.json.lock_stale, false, 'lock_stale');
         assert(r.json.index && 'exists' in r.json.index, 'index 状态缺失');
@@ -672,9 +697,11 @@ async function main() {
         const sub = await run(['config', 'bogus', '--json']);
         eq(sub.code, 1, 'exit');
         eq(sub.json.error.code, 'INVALID_ARGS', 'code');
+        const badText = await run(['config', 'get', 'badkey']);
+        eq(badText.code, 1, 'exit（文本模式未知 key）');
     });
     await t('clean --dry-run 只列出路径不删除', async () => {
-        const indexFile = path.join(cacheDir, 'skills-index.json');
+        const indexFile = path.join(cacheDir, 'skills.json');
         assert(fs.existsSync(indexFile), '前置：索引缓存不存在');
         const r = await run(['clean', '--dry-run', '--json']);
         eq(r.code, 0, 'exit');
@@ -686,7 +713,7 @@ async function main() {
         assert(fs.existsSync(indexFile), 'dry-run 删除了索引');
     });
     await t('clean --keep-index 保留索引，clean 全清', async () => {
-        const indexFile = path.join(cacheDir, 'skills-index.json');
+        const indexFile = path.join(cacheDir, 'skills.json');
         assert(fs.existsSync(indexFile), '前置：索引缓存不存在');
         const keep = await run(['clean', '--keep-index', '--json']);
         eq(keep.code, 0, 'exit');
@@ -715,7 +742,7 @@ async function main() {
         eq(l.code, 0, 'exit');
         const st = await run(['status']);
         eq(st.code, 0, 'exit');
-        assert(st.stdout.includes('安装门禁'), 'status 文本输出异常');
+        assert(st.stdout.includes('Install gate'), 'status 文本输出异常');
     });
 
     console.log(`\n结果: ${passed} 通过, ${failures.length} 失败`);

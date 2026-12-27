@@ -1,0 +1,10 @@
+{
+  "name": "getskill",
+  "version": "1.0.0",
+  "description": "Search, install and use 12,000+ free agent skill packs from getskill.bot. Includes the /getskill command and the search-skills-first habit skill (search before every task).",
+  "author": { "name": "GetSkill", "url": "https://getskill.bot" },
+  "homepage": "https://getskill.bot/for-agents",
+  "repository": "https://github.com/work-skills/getskill",
+  "license": "MIT",
+  "keywords": ["skills", "agent-skills", "registry", "cli", "mcp", "search-skills-first"]
+}

@@ -1,0 +1,23 @@
+{
+  "name": "getskill",
+  "owner": {
+    "name": "GetSkill",
+    "url": "https://getskill.bot"
+  },
+  "metadata": {
+    "description": "GetSkill plugin marketplace — search and install 12,000+ free agent skill packs from getskill.bot",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "getskill",
+      "source": "./plugins/getskill",
+      "description": "Search, install and use agent skills from getskill.bot: /getskill command + search-skills-first habit skill",
+      "version": "1.0.0",
+      "author": { "name": "GetSkill", "url": "https://getskill.bot" },
+      "homepage": "https://getskill.bot/for-agents",
+      "repository": "https://github.com/work-skills/getskill",
+      "keywords": ["skills", "agent-skills", "registry", "search-skills-first"]
+    }
+  ]
+}

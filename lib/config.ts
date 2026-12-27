@@ -5,7 +5,7 @@ import path from 'path';
 import { GetSkillError } from './errors';
 import { ensureDirectoryExists } from './system';
 
-export const DEFAULT_BASE_URL = 'https://getskill.work';
+export const DEFAULT_BASE_URL = 'https://getskill.bot';
 export const REQUEST_TIMEOUT_MS = 60_000;
 export const SKILLS_INDEX_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** manifest.json 探测超时上限：文件极小，离线时不应让用户等待完整网络超时。 */
@@ -95,7 +95,7 @@ export const AGENT_PRESETS: AgentPreset[] = [
     },
     {
         name: 'agent',
-        label: '通用 Agent 目录',
+        label: 'Generic agent directory',
         skillsPathSegments: ['.agent', 'skills']
     }
 ];
@@ -187,7 +187,7 @@ export function normalizeBaseUrl(url: string): string {
     if (!/^https?:\/\/.+/i.test(trimmed)) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `索引地址必须是 http(s) URL，例如 ${DEFAULT_BASE_URL}（收到: ${url}）`
+            `The index URL must be an http(s) URL, e.g. ${DEFAULT_BASE_URL} (got: ${url})`
         );
     }
     return trimmed;
@@ -199,7 +199,7 @@ export function normalizeConfigKey(key: string): ConfigKey {
     if (!mapped) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `未知配置项: ${key}（可用: base-url, agent, skills-dir, cache-dir）`
+            `Unknown config key: ${key} (available: base-url, agent, skills-dir, cache-dir)`
         );
     }
     return mapped;
@@ -459,9 +459,9 @@ export function resolveConfig(): ResolvedConfig {
     if (!preset && !isAuto && !skillsDirPick.value) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `未知 agent: ${agentPick.value}（可用: auto, ${AGENT_PRESETS.map(
+            `Unknown agent: ${agentPick.value} (available: auto, ${AGENT_PRESETS.map(
                 (item) => item.name
-            ).join(', ')}，或通过 skills-dir 指定任意目录）`
+            ).join(', ')}; or set skills-dir to any directory)`
         );
     }
 
@@ -474,7 +474,7 @@ export function resolveConfig(): ResolvedConfig {
     const agentLabel = skillsDirPick.value
         ? preset
             ? preset.label
-            : '自定义目录'
+            : 'Custom directory'
         : (resolvedPreset as AgentPreset).label;
 
     const skillsDir = skillsDirPick.value
@@ -548,12 +548,12 @@ export function assertExplicitSkillsDir(): ResolvedConfig {
     throw new GetSkillError(
         'TARGET_NOT_CONFIGURED',
         [
-            `未能确认当前 Agent 的技能目录（自动探测结果: ${config.skillsDir}），已暂停安装/更新/卸载技能。`,
-            '为避免装错 Agent 目录，请先通过以下任一方式显式指定后重试:',
-            '  getskill config set skills-dir <技能目录>            # 持久化任意目录',
-            '  getskill config set agent <name>                     # 持久化内置 Agent',
-            '  getskill --skills-dir <目录> install <技能名称>      # 仅本次生效',
-            '  或设置环境变量 GETSKILL_SKILLS_DIR / GETSKILL_AGENT'
+            `Could not confirm the skills directory of the current agent (auto-detected: ${config.skillsDir}); install/update/uninstall is paused.`,
+            'To avoid writing to the wrong agent directory, configure the target explicitly and retry:',
+            '  getskill config set skills-dir <dir>                 # persist any directory',
+            '  getskill config set agent <name>                     # persist a built-in agent',
+            '  getskill --skills-dir <dir> install <skill>          # this invocation only',
+            '  or set the GETSKILL_SKILLS_DIR / GETSKILL_AGENT environment variables'
         ].join('\n')
     );
 }
@@ -621,7 +621,7 @@ function normalizeConfigValue(configKey: ConfigKey, rawValue: string): string {
     if (isBlank(rawValue)) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `配置项 ${configKey} 的值不能为空`
+            `Config value for ${configKey} must not be empty`
         );
     }
 
@@ -639,9 +639,9 @@ function normalizeConfigValue(configKey: ConfigKey, rawValue: string): string {
     if (normalized !== AUTO_AGENT_NAME && !getAgentPreset(normalized)) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `未知 agent: ${value}（可用: auto, ${AGENT_PRESETS.map(
+            `Unknown agent: ${value} (available: auto, ${AGENT_PRESETS.map(
                 (item) => item.name
-            ).join(', ')}）`
+            ).join(', ')})`
         );
     }
     return normalized;

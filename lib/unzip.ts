@@ -37,7 +37,7 @@ export function sanitizeZipEntryName(entryName: string): string {
     if (path.isAbsolute(normalized) || /^[a-zA-Z]:/.test(normalized)) {
         throw new GetSkillError(
             'EXTRACT_ERROR',
-            `zip 条目包含非法绝对路径: ${entryName}`
+            `zip entry contains an absolute path: ${entryName}`
         );
     }
 
@@ -47,7 +47,7 @@ export function sanitizeZipEntryName(entryName: string): string {
         if (segment === '..') {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `zip 条目包含非法上级路径: ${entryName}`
+                `zip entry contains a parent-directory path: ${entryName}`
             );
         }
         if (segment === '.') {
@@ -56,7 +56,7 @@ export function sanitizeZipEntryName(entryName: string): string {
         if (!isSafePathSegment(segment)) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `zip 条目包含非法路径段 "${segment}"（盘符/数据流字符、保留设备名、控制字符或结尾点/空格）: ${entryName}`
+                `zip entry contains an unsafe path segment "${segment}" (drive-letter/data-stream characters, reserved device names, control characters, or trailing dots/spaces): ${entryName}`
             );
         }
     }
@@ -85,7 +85,10 @@ function findEndOfCentralDirectory(buffer: Buffer): number {
 
 export function extractZip(zipPath: string, destDir: string): string[] {
     if (!fs.existsSync(zipPath)) {
-        throw new GetSkillError('EXTRACT_ERROR', `zip 文件不存在: ${zipPath}`);
+        throw new GetSkillError(
+            'EXTRACT_ERROR',
+            `zip file not found: ${zipPath}`
+        );
     }
 
     const buffer = fs.readFileSync(zipPath);
@@ -93,7 +96,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
     if (eocdOffset < 0) {
         throw new GetSkillError(
             'EXTRACT_ERROR',
-            '解压失败: 无效的 zip 文件（未找到中央目录记录）'
+            'Extraction failed: invalid zip file (end-of-central-directory record not found)'
         );
     }
 
@@ -109,7 +112,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
         ) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                '解压失败: 中央目录记录损坏'
+                'Extraction failed: corrupt central directory record'
             );
         }
 
@@ -135,7 +138,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
         if ((unixMode & 0xf000) === 0xa000) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 拒绝符号链接条目 (${entryName})`
+                `Extraction failed: symlink entry rejected (${entryName})`
             );
         }
 
@@ -155,13 +158,13 @@ export function extractZip(zipPath: string, destDir: string): string[] {
         if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 文件超过单文件上限 ${MAX_ZIP_ENTRY_BYTES} bytes (${entryName})`
+                `Extraction failed: file exceeds the per-file limit of ${MAX_ZIP_ENTRY_BYTES} bytes (${entryName})`
             );
         }
         if (totalExtractedBytes + uncompressedSize > MAX_ZIP_TOTAL_BYTES) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 超过总解压体积上限 ${MAX_ZIP_TOTAL_BYTES} bytes (${entryName})`
+                `Extraction failed: total extraction size exceeds the limit of ${MAX_ZIP_TOTAL_BYTES} bytes (${entryName})`
             );
         }
 
@@ -172,7 +175,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
         ) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 本地文件头损坏 (${entryName})`
+                `Extraction failed: corrupt local file header (${entryName})`
             );
         }
 
@@ -184,7 +187,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
         if (dataEnd > buffer.length) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 文件数据不完整 (${entryName})`
+                `Extraction failed: incomplete file data (${entryName})`
             );
         }
 
@@ -194,7 +197,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
             if (compressedData.length > MAX_ZIP_ENTRY_BYTES) {
                 throw new GetSkillError(
                     'EXTRACT_ERROR',
-                    `解压失败: 文件超过单文件上限 ${MAX_ZIP_ENTRY_BYTES} bytes (${entryName})`
+                    `Extraction failed: file exceeds the per-file limit of ${MAX_ZIP_ENTRY_BYTES} bytes (${entryName})`
                 );
             }
             fileData = Buffer.from(compressedData);
@@ -208,20 +211,20 @@ export function extractZip(zipPath: string, destDir: string): string[] {
                     error instanceof Error ? error.message : String(error);
                 throw new GetSkillError(
                     'EXTRACT_ERROR',
-                    `解压失败: 解压数据损坏或超过单文件上限 ${MAX_ZIP_ENTRY_BYTES} bytes (${entryName}): ${message}`
+                    `Extraction failed: corrupt compressed data or per-file limit of ${MAX_ZIP_ENTRY_BYTES} bytes exceeded (${entryName}): ${message}`
                 );
             }
         } else {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 不支持的压缩算法 ${method} (${entryName})`
+                `Extraction failed: unsupported compression method ${method} (${entryName})`
             );
         }
 
         if (crc32(fileData) !== expectedCrc) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: CRC 校验不通过，文件可能已损坏 (${entryName})`
+                `Extraction failed: CRC check failed, the file may be corrupt (${entryName})`
             );
         }
 
@@ -229,7 +232,7 @@ export function extractZip(zipPath: string, destDir: string): string[] {
         if (totalExtractedBytes > MAX_ZIP_TOTAL_BYTES) {
             throw new GetSkillError(
                 'EXTRACT_ERROR',
-                `解压失败: 超过总解压体积上限 ${MAX_ZIP_TOTAL_BYTES} bytes (${entryName})`
+                `Extraction failed: total extraction size exceeds the limit of ${MAX_ZIP_TOTAL_BYTES} bytes (${entryName})`
             );
         }
 

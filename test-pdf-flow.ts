@@ -5,7 +5,7 @@ import * as getskill from './main';
 async function run(): Promise<void> {
     const keyword = 'pdf';
 
-    console.log('步骤 1/5: 从 getskill.work 静态索引搜索关键词 "pdf"...');
+    console.log('步骤 1/5: 从 getskill.bot 静态索引搜索关键词 "pdf"...');
     const results = await getskill.searchSkills(keyword);
     if (!Array.isArray(results) || results.length === 0) {
         throw new Error('搜索结果为空，无法继续测试');

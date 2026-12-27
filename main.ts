@@ -33,26 +33,35 @@ import { GetSkillError, getErrorCode } from './lib/errors';
 import { parseCommandOptions, positiveIntOption } from './lib/cli-args';
 import { isPathWithin } from './lib/safe-name';
 import {
+    activationFields,
+    buildStatusPayload,
+    collectStatus,
+    editDistance,
+    errorMessage,
+    errorPayload,
+    getCliVersion,
+    habitSkillField,
+    maintenanceHint
+} from './lib/envelope';
+import { runMcpServer } from './lib/mcp';
+import {
     fetchSkillMarkdown,
     fetchSkillsIndex,
     findSkillIndexEntry,
+    getResolvedSkillsIndexUrl,
     getSkillsIndexCacheFilePath,
     getSkillsIndexMeta,
-    normalizeSkillIndexKey,
-    peekSkillsIndexCache,
-    readCachedIndexEntries,
+    matchSkillIndexEntry,
     searchSkills,
     searchSkillsPage
 } from './lib/network';
 import {
-    STATE_LOCK_STALE_MS,
     copySkillFiles,
     getInstalledSkillInfo,
     listLocalSkills,
     listLocalSkillsDetailed,
     listInstalledSkillNames,
     pruneInstallState,
-    readInstallState,
     recordMatchesCurrentSkillsDir
 } from './lib/state';
 import {
@@ -63,159 +72,179 @@ import {
     updateAllSkills,
     updateSkill
 } from './lib/skill-manager';
-import type { RestartAgentResult } from './lib/skill-manager';
 import { compareVersions } from './lib/version';
-import type { DownloadResult } from './lib/types';
+import type { SkillIndexEntry } from './lib/types';
 
 export function printHelp(): void {
     console.log(
-        'GetSkill - AI Agent 技能管理工具 (getskill.work · Cloudflare 静态托管)'
+        'GetSkill - AI agent skill manager (getskill.bot · Cloudflare static hosting)'
     );
     console.log('');
-    console.log('用法:');
-    console.log('  getskill --help               - 显示帮助信息');
-    console.log('  getskill --version            - 显示版本号');
-    console.log('  getskill search <关键词>      - 从技能索引搜索技能');
-    console.log('  getskill search <关键词> --json - JSON 格式输出搜索结果');
+    console.log('Usage:');
+    console.log('  getskill --help               - Show this help');
+    console.log('  getskill --version            - Show the CLI version');
+    console.log('  getskill search <keyword>     - Search skills in the index');
+    console.log('  getskill search <keyword> --json - Search results as JSON');
     console.log(
-        '  getskill search <关键词> --limit N --page N - 分页（默认每页 20 条）'
+        '  getskill search <keyword> --limit N --page N - Pagination (default 20 per page)'
     );
     console.log(
-        '  getskill search <关键词> --brief - 简介截断到约 120 字符（节省上下文）'
+        '  getskill search <keyword> --brief - Truncate descriptions to ~120 chars (saves context)'
     );
     console.log(
-        '  getskill index --categories   - 列出技能分类及数量（浏览完整索引）'
+        '  getskill index --categories   - List skill categories with counts (browse the full index)'
     );
     console.log(
-        '  getskill index --category <分类> --json - 紧凑技能列表（默认每页 100，--limit/--page 可调）'
+        '  getskill index --category <category> --json - Compact skill list (default 100 per page, --limit/--page adjustable)'
     );
     console.log(
-        '  getskill show <技能名称>      - 预览技能 SKILL.md（远端优先，回退本地副本）'
+        '  getskill show <skill>         - Preview a skill SKILL.md (remote first, local fallback)'
     );
     console.log(
-        '  getskill install <技能名称>   - 通过 HTTPS 下载 zip 包安装技能'
+        '  getskill install <skill>      - Install a skill by downloading its zip over HTTPS'
     );
     console.log(
-        '  getskill install <技能名称> --version <tag> - 安装指定版本（需与站点当前版本一致）'
+        '  getskill install <skill> --version <tag> - Install a specific version (must match the current site version)'
     );
     console.log(
-        '  getskill install <技能名称> --force - 强制重装（同版本默认跳过；也用于确认覆盖无安装记录的手工目录）'
+        '  getskill install <skill> --force - Force reinstall (same version is skipped by default; also confirms overwriting unmanaged manual directories)'
     );
     console.log(
-        '  getskill install/update <技能名称> --refresh - 显式刷新索引（哈希一致时不重复下载）'
-    );
-    console.log('  getskill update <技能名称>    - 检查在线版本并更新技能');
-    console.log(
-        '  getskill update <技能名称> --version <tag> - 更新到指定版本'
-    );
-    console.log('  getskill update --all         - 批量更新所有已安装技能');
-    console.log(
-        '  getskill update --all --prune - 批量更新并清理索引中已下架技能的本地记录'
+        '  getskill install/update <skill> --refresh - Explicitly refresh the index (no re-download when the hash matches)'
     );
     console.log(
-        '  getskill update --all --dry-run - 预演批量更新（只读，不写入）'
-    );
-    console.log('  getskill uninstall <技能名称> - 卸载本地技能');
-    console.log(
-        '  getskill uninstall <技能名称> --force - 连同无安装记录的手工技能目录一起删除（默认拒删）'
+        '  getskill update <skill>       - Check the online version and update the skill'
     );
     console.log(
-        '  getskill install/update/uninstall <名称1> <名称2> ... - 批量操作（逐项结果+计数）'
+        '  getskill update <skill> --version <tag> - Update to a specific version'
     );
     console.log(
-        '  getskill install <技能名称> --dry-run - 预演安装（返回计划，不下载不写入）'
-    );
-    console.log('  getskill inspect <技能名称>   - 查看本地安装与缓存状态');
-    console.log('  getskill list                 - 列出本地技能');
-    console.log(
-        '  getskill status               - 一次性查看配置/索引缓存/已安装技能/失效记录/锁状态'
+        '  getskill update --all         - Update all installed skills'
     );
     console.log(
-        '  getskill path                 - 显示 Agent 与目录/配置文件路径'
+        '  getskill update --all --prune - Update all and prune local records of skills removed from the index'
     );
     console.log(
-        '  getskill agents               - 列出支持的 Agent 及当前生效项'
+        '  getskill update --all --dry-run - Preview the batch update (read-only, no writes)'
+    );
+    console.log('  getskill uninstall <skill>    - Uninstall a local skill');
+    console.log(
+        '  getskill uninstall <skill> --force - Also remove unmanaged manual skill directories (refused by default)'
     );
     console.log(
-        '  getskill config get [key]     - 查看配置 (base-url / agent / skills-dir / cache-dir)'
-    );
-    console.log('  getskill config set <key> <value> - 持久化保存配置项');
-    console.log(
-        '  getskill config unset <key>   - 删除配置项，恢复自动识别/默认值'
-    );
-    console.log('  getskill clean                - 清理下载缓存');
-    console.log(
-        '  getskill clean --keep-index   - 清理缓存但保留索引缓存 skills-index.json'
+        '  getskill install/update/uninstall <name1> <name2> ... - Batch operations (per-item results + counts)'
     );
     console.log(
-        '  getskill clean --dry-run      - 预演清理（列出将删除的路径，不执行删除）'
+        '  getskill install <skill> --dry-run - Preview an install (returns a plan; no download, no writes)'
+    );
+    console.log(
+        '  getskill inspect <skill>      - Show local install and cache status'
+    );
+    console.log('  getskill list                 - List local skills');
+    console.log(
+        '  getskill status               - One-shot view of config/index cache/installed skills/stale records/lock status'
+    );
+    console.log(
+        '  getskill path                 - Show the agent and directory/config file paths'
+    );
+    console.log(
+        '  getskill agents               - List supported agents and the active one'
+    );
+    console.log(
+        '  getskill config get [key]     - View config (base-url / agent / skills-dir / cache-dir)'
+    );
+    console.log('  getskill config set <key> <value> - Persist a config value');
+    console.log(
+        '  getskill config unset <key>   - Remove a config value, restore auto-detection/defaults'
+    );
+    console.log('  getskill clean                - Clean the download cache');
+    console.log(
+        '  getskill clean --keep-index   - Clean the cache but keep the index cache skills.json / skills-hash.json'
+    );
+    console.log(
+        '  getskill clean --dry-run      - Preview cleanup (list paths to be removed, no deletion)'
+    );
+    console.log(
+        '  getskill mcp                  - Run a zero-dependency MCP stdio server (JSON-RPC over stdin/stdout)'
+    );
+    console.log('');
+    console.log(
+        'Note: install/update require an explicit agent or skills-dir (config/flags/env vars);'
+    );
+    console.log(
+        '      an auto-detected-only skills directory is rejected to avoid installing into the wrong agent.'
+    );
+    console.log(
+        'Notes: the skills index is cached at <cache-dir>/skills.json (hash in skills-hash.json), validated against the site manifest hash;'
+    );
+    console.log(
+        '      search results include local install status (installed/installed_version/suggested_action).'
+    );
+    console.log(
+        '      search only returns candidate skills and descriptions; it never auto-installs. The agent decides and runs install/update itself.'
+    );
+    console.log(
+        '      All commands support --json (progress logs go to stderr, stdout is pure JSON); --help --json prints a machine-readable command table.'
+    );
+    console.log(
+        '      getskill mcp exposes the same logic as MCP tools (getskill_search/getskill_show/getskill_install/getskill_update/getskill_status); stdout carries only JSON-RPC responses.'
+    );
+    console.log(
+        '      On error, --json prints { command, skill?, error: { code, message, suggestions? } } and exits non-zero'
+    );
+    console.log(
+        '      (NETWORK_ERROR / SKILL_NOT_FOUND / VERSION_NOT_AVAILABLE / TARGET_NOT_CONFIGURED / STATE_LOCKED / INVALID_ARGS / AMBIGUOUS_SKILL / EXTRACT_ERROR / PACKAGE_INVALID / UNMANAGED_SKILL).'
+    );
+    console.log(
+        '      SKILL_NOT_FOUND includes suggestions (similar skill names from the local index); install/update envelopes include warnings[] (non-fatal warnings such as skipped symlinks/oversized files).'
+    );
+    console.log(
+        '      Unknown commands/options and invalid numeric values always report INVALID_ARGS; batch operations exit non-zero when any item fails.'
+    );
+    console.log(
+        '      Version comparison uses semver: install/update skip when the local version is no lower than the site version (no silent downgrades); non-semver versions (e.g. unknown) rank below any release.'
+    );
+    console.log(
+        '      Security: skill packages download only from the index origin by default (GETSKILL_ALLOW_CROSS_ORIGIN=1 to allow); HTTPS→HTTP downgrade redirects are rejected; zip extraction enforces 20MB per-file / 200MB total limits, verifies CRC, and rejects symlinks.'
+    );
+    console.log(
+        '      install/update envelopes include next_step/skill_md_path/reload_command/reloaded/local_modified/index/maintenance fields;'
+    );
+    console.log(
+        '      after finishing the user task, follow the maintenance hint: update/uninstall skills, clean the cache, upgrade getskill itself.'
     );
     console.log('');
     console.log(
-        '注意: install/update 需要显式指定 agent 或 skills-dir（配置/参数/环境变量）；'
+        'Global flags (apply to this invocation only, never written to the config file):'
     );
     console.log(
-        '      技能目录仅来自自动识别时会报错，以避免安装到非当前 Agent 的目录。'
-    );
-    console.log(
-        '说明: 技能索引缓存在 <cache-dir>/skills-index.json，1 天内搜索直接使用本地缓存；'
-    );
-    console.log(
-        '      搜索结果附带本地安装状态 (installed/installed_version/suggested_action)。'
-    );
-    console.log(
-        '      search 只返回候选技能与简介，不会自动安装；由 Agent 判断后自行执行 install/update。'
-    );
-    console.log(
-        '      所有命令均支持 --json（过程日志走 stderr，stdout 为纯 JSON）；--help --json 输出机器可读命令表。'
-    );
-    console.log(
-        '      出错时 --json 输出 { command, skill?, error: { code, message, suggestions? } } 并以非零码退出'
-    );
-    console.log(
-        '      （NETWORK_ERROR / SKILL_NOT_FOUND / VERSION_NOT_AVAILABLE / TARGET_NOT_CONFIGURED / STATE_LOCKED / INVALID_ARGS / AMBIGUOUS_SKILL / EXTRACT_ERROR / PACKAGE_INVALID / UNMANAGED_SKILL）。'
-    );
-    console.log(
-        '      SKILL_NOT_FOUND 附带 suggestions（本地索引中相近技能名）；install/update 信封含 warnings[]（跳过符号链接/超大文件等非致命警告）。'
-    );
-    console.log(
-        '      未知命令/未知选项/非法数值一律报 INVALID_ARGS；批量操作部分失败时也以非零码退出。'
-    );
-    console.log(
-        '      版本比较采用 semver：本地版本不低于站点版本时 install/update 跳过，不会静默降级；非 semver 版本（如 unknown）视为低于任何正式版本。'
-    );
-    console.log(
-        '      安全边界: 技能包默认仅允许与索引同源下载（GETSKILL_ALLOW_CROSS_ORIGIN=1 放行）；拒绝 HTTPS→HTTP 降级重定向；zip 解压有单文件 20MB/总量 200MB 限额并校验 CRC、拒绝符号链接。'
-    );
-    console.log(
-        '      install/update 信封含 next_step/skill_md_path/reload_command/reloaded/local_modified/index 字段。'
-    );
-    console.log('');
-    console.log('全局参数（仅对本次执行生效，不写入配置文件）:');
-    console.log(
-        `  --agent <name>      指定目标 Agent: auto, ${AGENT_PRESETS.map(
+        `  --agent <name>      Target agent: auto, ${AGENT_PRESETS.map(
             (preset) => preset.name
         ).join(', ')}`
     );
-    console.log('  --skills-dir <path> 指定任意 Agent 的技能目录');
-    console.log('  --cache-dir <path>  指定下载/解压缓存目录');
-    console.log('  --base-url <url>    指定技能索引站点地址');
-    console.log('  --timeout <ms>      网络请求超时（默认 60000 毫秒）');
+    console.log('  --skills-dir <path> Any agent skills directory');
+    console.log('  --cache-dir <path>  Download/extraction cache directory');
+    console.log('  --base-url <url>    Skills index site URL');
     console.log(
-        '  -V <tag>            install/update 的技能版本（-v/--version 为 CLI 版本）'
+        '  --timeout <ms>      Network request timeout (default 60000 ms)'
     );
-    console.log('  --                  终止选项解析，其后全部视为位置参数');
+    console.log(
+        '  -V <tag>            Skill version for install/update (-v/--version is the CLI version)'
+    );
+    console.log(
+        '  --                  Stop option parsing; everything after is positional'
+    );
     console.log('');
-    console.log('环境变量:');
+    console.log('Environment variables:');
     console.log('  GETSKILL_AGENT, GETSKILL_SKILLS_DIR, GETSKILL_CACHE_DIR');
     console.log(
         '  GETSKILL_BASE_URL, GETSKILL_HOME, GETSKILL_RESTART_CMD, GETSKILL_LOG_LEVEL'
     );
     console.log(
-        '  GETSKILL_ALLOW_CROSS_ORIGIN=1 允许跨域技能包下载；GETSKILL_STATE_LOCK_TIMEOUT_MS 状态锁等待超时；GETSKILL_RESTART_TIMEOUT_MS 重载命令超时'
+        '  GETSKILL_ALLOW_CROSS_ORIGIN=1 allows cross-origin package downloads; GETSKILL_STATE_LOCK_TIMEOUT_MS state-lock wait timeout; GETSKILL_RESTART_TIMEOUT_MS reload command timeout'
     );
     console.log('');
-    console.log('示例:');
+    console.log('Examples:');
     console.log('  getskill search pdf --json');
     console.log('  getskill install pdf-toolkit');
     console.log('  getskill update --all');
@@ -224,12 +253,14 @@ export function printHelp(): void {
     console.log('  getskill config set skills-dir ~/.my-agent/skills');
     console.log('  getskill --agent cursor install pdf-toolkit');
     console.log('');
-    console.log(`当前站点: ${getBaseUrl()}`);
-    console.log(`技能索引: ${getBaseUrl()}/data/skills.json`);
-    console.log(`当前 Agent: ${getAgentName()} (${getAgentLabel()})`);
-    console.log(`技能目录: ${getSkillsDirectory()}`);
-    console.log(`缓存目录: ${getSkillsCacheDirectory()}`);
-    console.log(`配置文件: ${getConfigFilePath()}`);
+    console.log(`Site: ${getBaseUrl()}`);
+    console.log(
+        `Skills index: ${getBaseUrl()}/manifest.json (versioned index: /v/<hash>/skills.json)`
+    );
+    console.log(`Agent: ${getAgentName()} (${getAgentLabel()})`);
+    console.log(`Skills directory: ${getSkillsDirectory()}`);
+    console.log(`Cache directory: ${getSkillsCacheDirectory()}`);
+    console.log(`Config file: ${getConfigFilePath()}`);
 }
 
 /** --help --json 的机器可读命令表。 */
@@ -240,77 +271,87 @@ function buildHelpPayload(): Record<string, unknown> {
         commands: [
             {
                 name: 'search',
-                usage: 'getskill search <关键词> [--json] [--brief] [--limit N] [--page N]',
+                usage: 'getskill search <keyword> [--json] [--brief] [--limit N] [--page N]',
                 description:
-                    '搜索技能（空格分词 AND 匹配），附带本地安装状态与分页元数据'
+                    'Search skills (space-separated AND matching) with local install status and pagination metadata'
             },
             {
                 name: 'index',
-                usage: 'getskill index [--categories | --category <分类>] [--json] [--limit N] [--page N]',
-                description: '浏览完整技能索引（分类统计或紧凑技能列表）'
+                usage: 'getskill index [--categories | --category <category>] [--json] [--limit N] [--page N]',
+                description:
+                    'Browse the full skills index (category counts or compact skill list)'
             },
             {
                 name: 'show',
-                usage: 'getskill show <技能名称> [--json]',
-                description: '预览 SKILL.md（远端优先，回退本地副本）'
+                usage: 'getskill show <skill> [--json]',
+                description: 'Preview SKILL.md (remote first, local fallback)'
             },
             {
                 name: 'install',
-                usage: 'getskill install <技能名称...> [--json] [--version <tag>] [--force] [--refresh] [--dry-run]',
-                description: '安装技能（支持多个名称批量；别名 get/download）'
+                usage: 'getskill install <skill...> [--json] [--version <tag>] [--force] [--refresh] [--dry-run]',
+                description:
+                    'Install skills (multiple names for batch; aliases get/download)'
             },
             {
                 name: 'update',
-                usage: 'getskill update <技能名称...> [--version <tag>] [--refresh] | --all [--prune] [--json] [--dry-run]',
-                description: '更新技能；--all 批量更新，失败时非零退出'
+                usage: 'getskill update <skill...> [--version <tag>] [--refresh] [--force] | --all [--prune] [--force] [--json] [--dry-run]',
+                description:
+                    'Update skills; --all updates in batch and exits non-zero on failure'
             },
             {
                 name: 'uninstall',
-                usage: 'getskill uninstall <技能名称...> [--keep-cache] [--force] [--json] [--dry-run]',
+                usage: 'getskill uninstall <skill...> [--keep-cache] [--force] [--json] [--dry-run]',
                 description:
-                    '卸载技能（支持批量；未安装时 status=not_installed；无安装记录的手工目录默认拒删，需 --force）'
+                    'Uninstall skills (batch supported; status=not_installed when absent; unmanaged manual directories are refused by default, require --force)'
             },
             {
                 name: 'list',
                 usage: 'getskill list [--json]',
-                description: '列出本地技能（含版本与 managed 标注）'
+                description: 'List local skills (with version and managed flag)'
             },
             {
                 name: 'inspect',
-                usage: 'getskill inspect <技能名称> [--json]',
-                description: '查看单个技能的安装/缓存/本地修改状态'
+                usage: 'getskill inspect <skill> [--json]',
+                description:
+                    'Show install/cache/local-modification status of one skill'
             },
             {
                 name: 'status',
                 usage: 'getskill status [--json]',
                 description:
-                    '一次性返回配置/目录/索引缓存/已安装技能/失效记录/锁状态'
+                    'One-shot view of config/directories/index cache/installed skills/stale records/lock status'
             },
             {
                 name: 'path',
                 usage: 'getskill path [--json]',
-                description: '显示 Agent 与目录/配置文件路径'
+                description: 'Show the agent and directory/config file paths'
             },
             {
                 name: 'agents',
                 usage: 'getskill agents [--json]',
-                description: '列出支持的 Agent 预设及当前生效项'
+                description: 'List supported agent presets and the active one'
             },
             {
                 name: 'config',
                 usage: 'getskill config get|set|unset [key] [value] [--json]',
-                description: '查看/持久化/删除配置项'
+                description: 'View/persist/remove config values'
             },
             {
                 name: 'clean',
                 usage: 'getskill clean [--keep-index] [--dry-run] [--json]',
                 description:
-                    '清理下载缓存（默认含索引缓存，--keep-index 保留；--dry-run 仅列出将删除的路径）'
+                    'Clean the download cache (includes the index cache by default, --keep-index keeps it; --dry-run only lists paths to be removed)'
+            },
+            {
+                name: 'mcp',
+                usage: 'getskill mcp',
+                description:
+                    'Zero-dependency MCP stdio server (JSON-RPC 2.0, line-delimited JSON over stdin/stdout): tools getskill_search/getskill_show/getskill_install/getskill_update/getskill_status reuse the CLI logic and gates; stdout carries only protocol responses'
             },
             {
                 name: 'version',
                 usage: 'getskill --version [--json]',
-                description: '显示 CLI 版本号'
+                description: 'Show the CLI version'
             }
         ],
         global_flags: [
@@ -322,8 +363,8 @@ function buildHelpPayload(): Record<string, unknown> {
             '--timeout <ms>',
             '--dry-run',
             '--',
-            '-V <tag> (技能版本)',
-            '-v/--version (CLI 版本)'
+            '-V <tag> (skill version)',
+            '-v/--version (CLI version)'
         ],
         error_codes: [
             'NETWORK_ERROR',
@@ -339,8 +380,8 @@ function buildHelpPayload(): Record<string, unknown> {
             'UNKNOWN_ERROR'
         ],
         exit_codes: {
-            '0': '成功（含 up_to_date/skipped/not_installed 等无需操作的情形）',
-            '1': '命令失败或批量操作存在失败项（--json 时 stdout 仍输出结果/错误信封）'
+            '0': 'Success (including no-op cases such as up_to_date/skipped/not_installed)',
+            '1': 'Command failed or a batch operation has failed items (with --json, stdout still prints the result/error envelope)'
         },
         env_vars: [
             'GETSKILL_AGENT',
@@ -356,34 +397,8 @@ function buildHelpPayload(): Record<string, unknown> {
             'GETSKILL_RESTART_TIMEOUT_MS'
         ],
         json_contract:
-            '所有命令支持 --json；stdout 为纯 JSON，过程日志走 stderr；出错时输出 { command, skill?, error: { code, message, suggestions? } } 并以非零码退出；install/update 信封含 warnings[] 非致命警告；信封只增字段不删字段'
+            'All commands support --json; stdout is pure JSON and progress logs go to stderr; on error it prints { command, skill?, error: { code, message, suggestions? } } and exits non-zero; install/update envelopes include warnings[] for non-fatal warnings; install/update (including update --all) envelopes include a maintenance hint for post-task cleanup; search/index pagination envelopes include total/page/limit/has_more; envelopes only add fields, never remove them'
     };
-}
-
-export function getCliVersion(): string {
-    const candidatePaths = [
-        path.join(__dirname, 'package.json'),
-        path.resolve(__dirname, '..', 'package.json')
-    ];
-
-    try {
-        for (const packageJsonPath of candidatePaths) {
-            if (!fs.existsSync(packageJsonPath)) {
-                continue;
-            }
-
-            const packageJson = JSON.parse(
-                fs.readFileSync(packageJsonPath, 'utf8')
-            ) as {
-                version?: string;
-            };
-            return packageJson.version || 'unknown';
-        }
-
-        return 'unknown';
-    } catch {
-        return 'unknown';
-    }
 }
 
 function asStringValue(
@@ -414,27 +429,10 @@ const KNOWN_COMMANDS = [
     'agents',
     'config',
     'clean',
+    'mcp',
     'help',
     'version'
 ];
-
-function editDistance(a: string, b: string): number {
-    const dp: number[] = Array.from({ length: b.length + 1 }, (_, i) => i);
-    for (let i = 1; i <= a.length; i += 1) {
-        let previous = dp[0];
-        dp[0] = i;
-        for (let j = 1; j <= b.length; j += 1) {
-            const temp = dp[j];
-            dp[j] = Math.min(
-                dp[j] + 1,
-                dp[j - 1] + 1,
-                previous + (a[i - 1] === b[j - 1] ? 0 : 1)
-            );
-            previous = temp;
-        }
-    }
-    return dp[b.length];
-}
 
 function suggestCommand(input: string): string | null {
     const lower = input.toLowerCase();
@@ -450,54 +448,6 @@ function suggestCommand(input: string): string | null {
     return bestScore <= 2 ? best : null;
 }
 
-function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-}
-
-/** SKILL_NOT_FOUND 的离线 did-you-mean：本地索引缓存中编辑距离 ≤2 的前 3 个。 */
-function suggestSkillNames(skillName: string): string[] {
-    const entries = readCachedIndexEntries();
-    if (!entries || entries.length === 0) {
-        return [];
-    }
-    const key = normalizeSkillIndexKey(skillName);
-    if (!key) {
-        return [];
-    }
-    return entries
-        .map((entry) => ({
-            id: entry.id,
-            score: editDistance(key, normalizeSkillIndexKey(entry.id))
-        }))
-        .filter((item) => item.score <= 2)
-        .sort((a, b) => a.score - b.score || a.id.localeCompare(b.id))
-        .slice(0, 3)
-        .map((item) => item.id);
-}
-
-/** 统一错误载荷：SKILL_NOT_FOUND 附带相近技能名建议（suggestions）。 */
-function errorPayload(
-    error: unknown,
-    skillName?: string
-): Record<string, unknown> {
-    const code = getErrorCode(error);
-    const payload: Record<string, unknown> = {
-        code,
-        message: errorMessage(error)
-    };
-    const suggestions =
-        error instanceof GetSkillError && error.suggestions?.length
-            ? error.suggestions
-            : code === 'SKILL_NOT_FOUND' && skillName
-              ? suggestSkillNames(skillName)
-              : [];
-    if (suggestions.length > 0) {
-        payload.suggestions = suggestions;
-        payload.message = `${payload.message}（是否想使用: ${suggestions.join(', ')}？）`;
-    }
-    return payload;
-}
-
 /** --version 收到布尔字面量（true/false 等）时报 INVALID_ARGS 而非当成版本号。 */
 function assertVersionNotBooleanLiteral(
     options: Record<string, string | boolean>
@@ -509,7 +459,7 @@ function assertVersionNotBooleanLiteral(
     ) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `--version 需要版本号（收到布尔字面量: ${value}）；查看 CLI 版本请用 getskill --version`
+            `--version expects a version tag (got boolean literal: ${value}); use getskill --version to see the CLI version`
         );
     }
 }
@@ -519,21 +469,21 @@ async function runCaptured<T>(json: boolean, fn: () => Promise<T>): Promise<T> {
     return json ? captureStdout(fn) : fn();
 }
 
-/** install/update 成功后的「下一步」信号：SKILL.md 路径 + 生效方式。 */
-function activationFields(
-    result: DownloadResult,
-    reload: RestartAgentResult | null
-): Record<string, unknown> {
-    const installDir = result.files[0] ?? null;
-    const skillMdPath = installDir ? path.join(installDir, 'SKILL.md') : null;
-    return {
-        skill_md_path: skillMdPath,
-        next_step: result.upToDate
-            ? `技能已是最新版本，无需操作；使用时阅读 ${skillMdPath ?? 'SKILL.md'} 并按其说明执行`
-            : `阅读 ${skillMdPath ?? 'SKILL.md'} 并按其说明使用技能；若宿主 Agent 未自动加载新技能，请重启会话或执行重载命令`,
-        reload_command: reload?.command ?? getAgentRestartCommand(),
-        reloaded: reload ? (reload.attempted ? reload.ok : null) : null
-    };
+/** 文本模式下打印收尾维护提示（与 JSON 信封 maintenance 字段对应）。 */
+function printMaintenanceHint(): void {
+    console.log('\nPost-task maintenance (recommended):');
+    console.log(
+        '  getskill update --all --json            # Update installed skills'
+    );
+    console.log(
+        '  getskill uninstall <skill> --json       # Uninstall temporary skills no longer needed'
+    );
+    console.log(
+        '  getskill clean --keep-index --json      # Clean package cache (keep the index)'
+    );
+    console.log(
+        '  npm i -g @workskills/getskill@latest    # Upgrade getskill itself (verify with getskill --version)'
+    );
 }
 
 /**
@@ -569,25 +519,29 @@ function truncateText(text: string, maxLength: number): string {
 async function planSkillAction(
     skillName: string,
     requestedVersion?: string,
-    force = false
+    force = false,
+    entries?: SkillIndexEntry[] | null
 ): Promise<Record<string, unknown>> {
     // 与真实 install/update 对齐的门禁：目标未显式指定时预演同样报
     // TARGET_NOT_CONFIGURED，避免“预演通过、执行被拒”的误导
     assertExplicitSkillsDir();
-    const entry = await findSkillIndexEntry(skillName, {
-        forceRefresh: true,
-        noCacheWrite: true
-    });
+    // 调用方已批量拉取索引时离线匹配，避免逐技能重复探测 manifest
+    const entry = entries
+        ? matchSkillIndexEntry(entries, skillName)
+        : await findSkillIndexEntry(skillName, {
+              forceRefresh: true,
+              noCacheWrite: true
+          });
     if (!entry) {
         throw new GetSkillError(
             'SKILL_NOT_FOUND',
-            `技能不存在: ${skillName}，请先使用 getskill search <关键词> 查询可用技能`
+            `Skill not found: ${skillName}. Run getskill search <keyword> to list available skills`
         );
     }
     if (requestedVersion && requestedVersion !== entry.version) {
         throw new GetSkillError(
             'VERSION_NOT_AVAILABLE',
-            `技能 ${entry.id} 不提供版本 ${requestedVersion}，站点当前仅提供最新版本 ${entry.version}`
+            `Skill ${entry.id} does not offer version ${requestedVersion}; the site currently provides only the latest version ${entry.version}`
         );
     }
 
@@ -612,7 +566,7 @@ async function planSkillAction(
             size: typeof entry.size === 'number' ? entry.size : null,
             error: {
                 code: 'UNMANAGED_SKILL',
-                message: `技能目录 ${info.skillDir} 不由 getskill 管理（无安装记录），需 --force 才会覆盖`
+                message: `Skill directory ${info.skillDir} is not managed by getskill (no install record); --force is required to overwrite it`
             }
         };
     }
@@ -648,26 +602,26 @@ async function planSkillAction(
 }
 
 function printPlans(command: string, plans: Record<string, unknown>[]): void {
-    console.log(`[dry-run] ${command} 预演（未执行任何写入）:`);
+    console.log(`[dry-run] ${command} preview (no writes performed):`);
     plans.forEach((plan) => {
         if (plan.ok === false) {
             console.log(
-                `  - ${plan.skill}: 失败 (${JSON.stringify(plan.error)})`
+                `  - ${plan.skill}: failed (${JSON.stringify(plan.error)})`
             );
             return;
         }
         console.log(
-            `  - ${plan.skill}: ${plan.action} (${plan.current_version ?? '未安装'} -> ${plan.target_version ?? '-'})${plan.local_modified ? ' [本地已修改，将被覆盖]' : ''}`
+            `  - ${plan.skill}: ${plan.action} (${plan.current_version ?? 'not installed'} -> ${plan.target_version ?? '-'})${plan.local_modified ? ' [locally modified, will be overwritten]' : ''}`
         );
     });
 }
 
 const CONFIG_SOURCE_LABELS: Record<string, string> = {
-    cli: '命令行参数',
-    env: '环境变量',
-    file: '配置文件',
-    detect: '自动识别',
-    default: '默认值'
+    cli: 'CLI flag',
+    env: 'environment variable',
+    file: 'config file',
+    detect: 'auto-detected',
+    default: 'default'
 };
 
 interface ConfigRow {
@@ -687,32 +641,32 @@ function getConfigRows(): ConfigRow[] {
             value: config.baseUrl,
             source: config.sources.baseUrl,
             savedHint: persisted.baseUrl
-                ? `已保存: ${persisted.baseUrl}`
-                : '未保存，使用默认站点'
+                ? `Saved: ${persisted.baseUrl}`
+                : 'Not saved; using the default site'
         },
         {
             key: 'agent',
             value: `${config.agent} (${config.agentLabel})`,
             source: config.sources.agent,
             savedHint: persisted.agent
-                ? `已保存: ${persisted.agent}`
-                : '未保存，自动识别本机 Agent'
+                ? `Saved: ${persisted.agent}`
+                : 'Not saved; auto-detecting the local agent'
         },
         {
             key: 'skills-dir',
             value: config.skillsDir,
             source: config.sources.skillsDir,
             savedHint: persisted.skillsDir
-                ? `已保存: ${persisted.skillsDir}`
-                : '未单独保存，由 agent 推导'
+                ? `Saved: ${persisted.skillsDir}`
+                : 'Not saved separately; derived from agent'
         },
         {
             key: 'cache-dir',
             value: config.cacheDir,
             source: config.sources.cacheDir,
             savedHint: persisted.cacheDir
-                ? `已保存: ${persisted.cacheDir}`
-                : '未保存，使用默认缓存目录'
+                ? `Saved: ${persisted.cacheDir}`
+                : 'Not saved; using the default cache directory'
         }
     ];
 }
@@ -720,19 +674,27 @@ function getConfigRows(): ConfigRow[] {
 function printConfigRow(row: ConfigRow): void {
     const source = CONFIG_SOURCE_LABELS[row.source] || row.source;
     console.log(`${row.key}: ${row.value}`);
-    console.log(`  来源: ${source}，${row.savedHint}`);
+    console.log(`  Source: ${source}; ${row.savedHint}`);
 }
 
 export function printConfigUsage(): void {
-    console.log('用法:');
-    console.log('  getskill config get [key]         - 查看全部或指定配置项');
-    console.log('  getskill config set <key> <value> - 保存配置项到配置文件');
-    console.log('  getskill config unset <key>       - 删除已保存的配置项');
-    console.log('  getskill config path              - 显示配置文件路径');
-    console.log('  getskill config agents            - 列出支持的 Agent');
+    console.log('Usage:');
+    console.log(
+        '  getskill config get [key]         - View all or one config value'
+    );
+    console.log(
+        '  getskill config set <key> <value> - Save a config value to the config file'
+    );
+    console.log(
+        '  getskill config unset <key>       - Remove a saved config value'
+    );
+    console.log(
+        '  getskill config path              - Show the config file path'
+    );
+    console.log('  getskill config agents            - List supported agents');
     console.log('');
-    console.log('可用配置项: base-url, agent, skills-dir, cache-dir');
-    console.log('示例:');
+    console.log('Available keys: base-url, agent, skills-dir, cache-dir');
+    console.log('Examples:');
     console.log(
         '  getskill config set base-url https://custom-index.example.com'
     );
@@ -752,35 +714,40 @@ export function printConfigValues(key?: string): void {
         const row = rows.find((item) => item.key === targetKey);
 
         if (!row) {
-            throw new Error(`未知配置项: ${key}`);
+            throw new GetSkillError(
+                'INVALID_ARGS',
+                `Unknown config key: ${key}`
+            );
         }
 
         printConfigRow(row);
-        console.log(`配置文件: ${getConfigFilePath()}`);
+        console.log(`Config file: ${getConfigFilePath()}`);
         return;
     }
 
     rows.forEach(printConfigRow);
-    console.log(`配置文件: ${getConfigFilePath()}`);
-    console.log(`状态文件: ${getStateFilePath()}`);
+    console.log(`Config file: ${getConfigFilePath()}`);
+    console.log(`State file: ${getStateFilePath()}`);
 }
 
 export function printAgents(): void {
     const config = getConfigSummary();
-    console.log(`当前 Agent: ${config.agent} (${config.agentLabel})`);
-    console.log(`技能目录: ${config.skillsDir}`);
+    console.log(`Agent: ${config.agent} (${config.agentLabel})`);
+    console.log(`Skills directory: ${config.skillsDir}`);
     console.log(
-        `目录来源: ${
+        `Directory source: ${
             CONFIG_SOURCE_LABELS[config.sources.skillsDir] ||
             config.sources.skillsDir
         }`
     );
     console.log('');
-    console.log('内置 Agent 预设 (* 表示当前生效):');
+    console.log('Built-in agent presets (* = active):');
 
     listAgents().forEach((agent) => {
         const mark = agent.active ? '*' : ' ';
-        const exists = agent.exists ? '目录已存在' : '目录未创建';
+        const exists = agent.exists
+            ? 'directory exists'
+            : 'directory not created';
         console.log(
             ` ${mark} ${agent.name.padEnd(10)} ${agent.label.padEnd(20)} ${
                 agent.skillsDir
@@ -789,24 +756,24 @@ export function printAgents(): void {
     });
 
     console.log('');
-    console.log('其他 Agent / 自定义目录（任选一种方式）:');
+    console.log('Other agents / custom directories (pick one):');
     console.log('  getskill config set skills-dir <path>');
-    console.log('  getskill --skills-dir <path> install <技能名称>');
-    console.log('  GETSKILL_SKILLS_DIR=<path> getskill install <技能名称>');
+    console.log('  getskill --skills-dir <path> install <skill>');
+    console.log('  GETSKILL_SKILLS_DIR=<path> getskill install <skill>');
 }
 
 export function printPaths(): void {
     const config = getConfigSummary();
     console.log(`Agent: ${config.agent} (${config.agentLabel})`);
-    console.log(`技能目录: ${config.skillsDir}`);
-    console.log(`缓存目录: ${config.cacheDir}`);
-    console.log(`配置文件: ${config.configFile}`);
-    console.log(`状态文件: ${config.stateFile}`);
-    console.log(`站点地址: ${config.baseUrl}`);
+    console.log(`Skills directory: ${config.skillsDir}`);
+    console.log(`Cache directory: ${config.cacheDir}`);
+    console.log(`Config file: ${config.configFile}`);
+    console.log(`State file: ${config.stateFile}`);
+    console.log(`Site URL: ${config.baseUrl}`);
     console.log(
-        `重载命令: ${
+        `Reload command: ${
             config.restartCommand ||
-            '(未配置，可通过 GETSKILL_RESTART_CMD 指定)'
+            '(not configured; set GETSKILL_RESTART_CMD)'
         }`
     );
 }
@@ -816,7 +783,7 @@ export function handleConfigCommand(args: string[], json = false): void {
     const usageError = (): GetSkillError =>
         new GetSkillError(
             'INVALID_ARGS',
-            '用法: getskill config get [key] | set <key> <value> | unset <key> | path | agents（可用配置项: base-url, agent, skills-dir, cache-dir）'
+            'Usage: getskill config get [key] | set <key> <value> | unset <key> | path | agents (available keys: base-url, agent, skills-dir, cache-dir)'
         );
 
     switch ((action || 'get').toLowerCase()) {
@@ -835,7 +802,7 @@ export function handleConfigCommand(args: string[], json = false): void {
                     if (!row) {
                         throw new GetSkillError(
                             'INVALID_ARGS',
-                            `未知配置项: ${key}`
+                            `Unknown config key: ${key}`
                         );
                     }
                     printJson({
@@ -870,7 +837,7 @@ export function handleConfigCommand(args: string[], json = false): void {
                 if (!/^https?:\/\//i.test(rawUrl.trim())) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        `config set <URL> 只接受 http(s) 地址（收到: ${rawUrl}）。设置 Agent 请用: getskill config set agent <name>`
+                        `config set <URL> only accepts http(s) URLs (got: ${rawUrl}). To set the agent use: getskill config set agent <name>`
                     );
                 }
                 key = 'base-url';
@@ -915,7 +882,7 @@ export function handleConfigCommand(args: string[], json = false): void {
                 });
                 break;
             }
-            console.log(`已删除配置项: ${rest[0]}`);
+            console.log(`Removed config value: ${rest[0]}`);
             printConfigValues(rest[0]);
             break;
         }
@@ -1002,7 +969,7 @@ export async function cli(): Promise<void> {
             if (json) {
                 throw new GetSkillError(
                     'INVALID_ARGS',
-                    '请提供命令。用法: getskill <命令> ...；使用 getskill --help --json 查看机器可读命令表'
+                    'No command provided. Usage: getskill <command> ...; run getskill --help --json for the machine-readable command table'
                 );
             }
             printHelp();
@@ -1034,13 +1001,13 @@ export async function cli(): Promise<void> {
                 if (!keyword) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '请提供搜索关键词。用法: getskill search <关键词> [--json] [--limit N] [--page N] [--brief]'
+                        'Provide a search keyword. Usage: getskill search <keyword> [--json] [--limit N] [--page N] [--brief]'
                     );
                 }
                 if (restArgs.length > 1) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        `search 只接受一个关键词参数（多词请用引号包裹，如 getskill search "pdf merge"）。多余参数: ${restArgs.slice(1).join(' ')}`
+                        `search accepts a single keyword argument (quote multi-word queries, e.g. getskill search "pdf merge"). Extra arguments: ${restArgs.slice(1).join(' ')}`
                     );
                 }
                 searchKeyword = keyword;
@@ -1079,48 +1046,50 @@ export async function cli(): Promise<void> {
                         index: getSkillsIndexMeta()
                     };
                     if (jsonResults.length === 0) {
-                        payload.message = `未找到与 "${keyword}" 匹配的技能`;
+                        payload.message = `No skills matched "${keyword}"`;
                         payload.hint =
-                            'Agent 可用 getskill index --categories 查看分类，再用 getskill index --category <分类> --json 浏览紧凑技能列表，按名称/简介挑选后执行 getskill install <技能名称>；也可更换关键词重新搜索（多词为 AND 匹配，可尝试减少词数）';
+                            'Agents can run getskill index --categories to see categories, then getskill index --category <category> --json to browse a compact skill list, pick by name/description and run getskill install <skill>; or retry with different keywords (multiple words use AND matching, try fewer words)';
                         const indexFile = getSkillsIndexCacheFilePath();
                         if (fs.existsSync(indexFile)) {
                             payload.index_file = indexFile;
                         }
-                        payload.index_url = `${getBaseUrl()}/data/skills.json`;
+                        payload.index_url = getResolvedSkillsIndexUrl();
                     }
                     printJson(payload);
                     break;
                 }
 
                 if (results.length === 0) {
-                    console.log(`未找到与 "${keyword}" 匹配的技能。`);
+                    console.log(`No skills matched "${keyword}".`);
                     console.log('');
                     console.log(
-                        '提示: Agent 可自行浏览完整技能索引，按名称/简介挑选合适的技能，'
+                        'Hint: agents can browse the full skills index, pick a suitable skill by name/description,'
                     );
                     console.log(
-                        '      再执行 getskill install <技能名称> 安装使用；也可更换关键词重新搜索。'
+                        '      then run getskill install <skill> to install it; or retry with different keywords.'
                     );
-                    console.log('      浏览索引（紧凑输出，适合 Agent）:');
+                    console.log(
+                        '      Browse the index (compact output, agent-friendly):'
+                    );
                     console.log('        getskill index --categories');
                     console.log(
-                        '        getskill index --category <分类> --json'
+                        '        getskill index --category <category> --json'
                     );
                     const indexFile = getSkillsIndexCacheFilePath();
                     if (fs.existsSync(indexFile)) {
-                        console.log(`      本地索引文件: ${indexFile}`);
+                        console.log(`      Local index file: ${indexFile}`);
                         console.log(
-                            '        （JSON 格式，skills 数组含 id/name/description/version 等字段）'
+                            '        (JSON; the skills array contains id/name/description/version and more)'
                         );
                     }
                     console.log(
-                        `      在线索引: ${getBaseUrl()}/data/skills.json`
+                        `      Online index: ${getResolvedSkillsIndexUrl()}`
                     );
                     break;
                 }
 
                 console.log(
-                    `找到 ${pageResult.total} 个匹配技能（第 ${pageResult.page} 页，显示 ${results.length} 个）:\n`
+                    `Found ${pageResult.total} matching skills (page ${pageResult.page}, showing ${results.length}):\n`
                 );
                 results.forEach((skill, index) => {
                     console.log(
@@ -1128,40 +1097,40 @@ export async function cli(): Promise<void> {
                     );
                     if (skill.description) {
                         console.log(
-                            `   描述: ${brief ? truncateText(skill.description, 120) : skill.description}`
+                            `   Description: ${brief ? truncateText(skill.description, 120) : skill.description}`
                         );
                     }
                     if (skill.category) {
-                        console.log(`   分类: ${skill.category}`);
+                        console.log(`   Category: ${skill.category}`);
                     }
                     if (!brief && skill.download_url) {
-                        console.log(`   下载: ${skill.download_url}`);
+                        console.log(`   Download: ${skill.download_url}`);
                     }
                     if (!skill.installed) {
                         console.log(
-                            `   本地: 未安装（如需要: getskill install ${skill.full_name}）`
+                            `   Local: not installed (if needed: getskill install ${skill.full_name})`
                         );
                     } else if (skill.suggested_action === 'skip') {
                         console.log(
-                            `   本地: 已安装 v${skill.installed_version || 'unknown'}（版本不低于站点，无需重复安装）`
+                            `   Local: installed v${skill.installed_version || 'unknown'} (version no lower than the site; no reinstall needed)`
                         );
                     } else {
                         console.log(
-                            `   本地: 已安装 v${skill.installed_version || 'unknown'}（如需要: getskill update ${skill.full_name}）`
+                            `   Local: installed v${skill.installed_version || 'unknown'} (if needed: getskill update ${skill.full_name})`
                         );
                     }
                     console.log('');
                 });
                 if (pageResult.has_more) {
                     console.log(
-                        `更多结果: getskill search "${keyword}" --page ${pageResult.page + 1}`
+                        `More results: getskill search "${keyword}" --page ${pageResult.page + 1}`
                     );
                 }
                 console.log(
-                    '提示: search 只返回候选技能与简介，不会自动安装任何技能。'
+                    'Hint: search only returns candidate skills and descriptions; it never auto-installs.'
                 );
                 console.log(
-                    '      请由 Agent 根据简介判断需要哪个技能，再自行执行 getskill install / update <技能名称>。'
+                    '      The agent should decide which skill is needed from the descriptions, then run getskill install / update <skill> itself.'
                 );
                 break;
             }
@@ -1170,13 +1139,13 @@ export async function cli(): Promise<void> {
                 if (restArgs.length === 0) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '请提供技能ID或名称。用法: getskill install <技能名称> [更多技能名称...]，示例: getskill install pdf-toolkit'
+                        'Provide a skill id or name. Usage: getskill install <skill> [more skills...], e.g. getskill install pdf-toolkit'
                     );
                 }
                 if (options.version === true) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '--version 需要版本号（如 --version 1.0.0 或 -V 1.0.0）；查看 CLI 版本请用 getskill --version'
+                        '--version expects a version tag (e.g. --version 1.0.0 or -V 1.0.0); use getskill --version to see the CLI version'
                     );
                 }
                 assertVersionNotBooleanLiteral(options);
@@ -1187,7 +1156,7 @@ export async function cli(): Promise<void> {
                 if (restArgs.length > 1 && requestedVersion) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '批量安装不支持 --version（各技能版本不同），请逐个安装'
+                        'Batch install does not support --version (skills have different versions); install them one by one'
                     );
                 }
                 errorSkill = restArgs[0];
@@ -1281,15 +1250,16 @@ export async function cli(): Promise<void> {
                         });
                     } else {
                         console.log(
-                            `\n批量安装完成: ${results.length - failed}/${results.length} 成功。`
+                            `\nBatch install complete: ${results.length - failed}/${results.length} succeeded.`
                         );
                         results.forEach((item) => {
                             console.log(
                                 item.ok
                                     ? `  - ${item.skill}: ${item.status} (v${item.version ?? 'unknown'})`
-                                    : `  - ${item.skill}: 失败 (${JSON.stringify(item.error)})`
+                                    : `  - ${item.skill}: failed (${JSON.stringify(item.error)})`
                             );
                         });
+                        printMaintenanceHint();
                     }
                     if (failed > 0) {
                         process.exitCode = 1;
@@ -1325,30 +1295,36 @@ export async function cli(): Promise<void> {
 
                 if (result.upToDate) {
                     console.log(
-                        `\n技能已安装且版本不低于站点版本 (v${result.version || 'unknown'})，已跳过重复安装。`
+                        `\nSkill already installed at a version no lower than the site version (v${result.version || 'unknown'}); skipped reinstall.`
                     );
                     console.log(
-                        '如需强制重装: getskill install <技能名称> --force'
+                        'To force reinstall: getskill install <skill> --force'
                     );
                     break;
                 }
                 console.log(
-                    `\n目标 Agent: ${getAgentName()} (${getAgentLabel()})`
+                    `\nTarget agent: ${getAgentName()} (${getAgentLabel()})`
                 );
-                console.log('技能已安装到 skills 目录:');
+                console.log('Skill installed into the skills directory:');
                 result.files.forEach((file) => console.log(`  - ${file}`));
-                console.log(`\n本地缓存: ${result.repoPath}`);
+                console.log(`\nLocal cache: ${result.repoPath}`);
                 if (result.version) {
-                    console.log(`已安装版本: ${result.version}`);
+                    console.log(`Installed version: ${result.version}`);
                 }
                 if (result.localModified) {
                     console.log(
-                        '注意: 覆盖前的本地内容与安装记录不一致，本地改动已被覆盖。'
+                        'Note: local content differed from the install record before overwrite; local changes have been overwritten.'
                     );
                 }
                 console.log(
-                    `\n下一步: 阅读 ${path.join(result.files[0], 'SKILL.md')} 并按其说明使用技能；若宿主 Agent 未自动加载新技能，请重启会话。`
+                    `\nNext step: read ${path.join(result.files[0], 'SKILL.md')} and follow its instructions to use the skill; if the host agent does not auto-load new skills, restart the session.`
                 );
+                if (habitSkillField(result)) {
+                    console.log(
+                        '\nHabit skill tip: install search-skills-first once to make skill-search a permanent habit: getskill install search-skills-first --json'
+                    );
+                }
+                printMaintenanceHint();
                 break;
             }
 
@@ -1356,7 +1332,7 @@ export async function cli(): Promise<void> {
                 if (options.version === true) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '--version 需要版本号（如 --version 1.0.0 或 -V 1.0.0）；查看 CLI 版本请用 getskill --version'
+                        '--version expects a version tag (e.g. --version 1.0.0 or -V 1.0.0); use getskill --version to see the CLI version'
                     );
                 }
                 assertVersionNotBooleanLiteral(options);
@@ -1364,11 +1340,21 @@ export async function cli(): Promise<void> {
                     if (restArgs.length > 0) {
                         throw new GetSkillError(
                             'INVALID_ARGS',
-                            `update --all 不接受技能名称参数（收到: ${restArgs.join(' ')}）；更新指定技能请用 getskill update <技能名称>`
+                            `update --all does not accept skill name arguments (got: ${restArgs.join(' ')}); to update a specific skill use getskill update <skill>`
                         );
                     }
 
                     if (options['dry-run'] === true) {
+                        // 一次性拉取索引供离线预演，避免逐技能探测 manifest
+                        let dryRunEntries: SkillIndexEntry[] | null = null;
+                        try {
+                            dryRunEntries = await fetchSkillsIndex({
+                                forceRefresh: true,
+                                noCacheWrite: true
+                            });
+                        } catch {
+                            // 索引不可用时回退逐技能在线解析（与真实 update --all 一致）
+                        }
                         const plans: Record<string, unknown>[] = [];
                         for (const name of listInstalledSkillNames()) {
                             const info = getInstalledSkillInfo(name);
@@ -1377,9 +1363,13 @@ export async function cli(): Promise<void> {
                                 // 索引中也已下架 → stale（--prune 将清理记录）
                                 let delisted = false;
                                 try {
-                                    delisted =
-                                        (await findSkillIndexEntry(name)) ===
-                                        null;
+                                    delisted = dryRunEntries
+                                        ? matchSkillIndexEntry(
+                                              dryRunEntries,
+                                              name
+                                          ) === null
+                                        : (await findSkillIndexEntry(name)) ===
+                                          null;
                                 } catch {
                                     // 索引不可用时保守按 missing 处理
                                 }
@@ -1389,13 +1379,13 @@ export async function cli(): Promise<void> {
                                               skill: name,
                                               ok: true,
                                               action: 'stale',
-                                              note: '安装目录已不存在且索引中已下架；update --all --prune 将清理该记录'
+                                              note: 'Install directory no longer exists and the skill was removed from the index; update --all --prune will clean up this record'
                                           }
                                         : {
                                               skill: name,
                                               ok: true,
                                               action: 'missing',
-                                              note: '安装目录已不存在（可能被手动删除），--all 将跳过；如需恢复请执行 install'
+                                              note: 'Install directory no longer exists (possibly deleted manually); --all will skip it. Run install to restore it'
                                           }
                                 );
                                 continue;
@@ -1405,7 +1395,8 @@ export async function cli(): Promise<void> {
                                     await planSkillAction(
                                         name,
                                         undefined,
-                                        options.force === true
+                                        options.force === true,
+                                        dryRunEntries
                                     )
                                 );
                             } catch (error) {
@@ -1458,6 +1449,14 @@ export async function cli(): Promise<void> {
                     const failed = results.filter(
                         (item) => !item.ok && !item.skipped
                     );
+                    // 与单个 install/update 对齐：有实际更新时触发一次宿主重载，
+                    // 并在信封中给出 reload_command/reloaded/maintenance 信号
+                    const anyUpdated = results.some(
+                        (item) => item.ok && item.status === 'updated'
+                    );
+                    const reload = anyUpdated
+                        ? await runCaptured(json, () => restartAgentGateway())
+                        : null;
 
                     if (json) {
                         printJson({
@@ -1469,6 +1468,14 @@ export async function cli(): Promise<void> {
                             failed: failed.length,
                             pruned,
                             index: getSkillsIndexMeta(),
+                            reload_command:
+                                reload?.command ?? getAgentRestartCommand(),
+                            reloaded: reload
+                                ? reload.attempted
+                                    ? reload.ok
+                                    : null
+                                : null,
+                            maintenance: maintenanceHint(),
                             results
                         });
                         if (failed.length > 0) {
@@ -1478,19 +1485,21 @@ export async function cli(): Promise<void> {
                     }
 
                     if (results.length === 0) {
-                        console.log('当前没有记录到可批量更新的技能。');
+                        console.log('No skills recorded for batch update.');
                         console.log(
-                            `技能目录: ${getSkillsDirectory()}（可用 getskill path 查看，或用 --agent/--skills-dir 切换）`
+                            `Skills directory: ${getSkillsDirectory()} (see getskill path, or switch with --agent/--skills-dir)`
                         );
                         break;
                     }
 
                     console.log(
-                        `批量更新完成：${succeeded}/${results.length} 个技能成功，${skipped.length} 个跳过，${failed.length} 个失败。`
+                        `Batch update complete: ${succeeded}/${results.length} skills succeeded, ${skipped.length} skipped, ${failed.length} failed.`
                     );
 
                     if (skipped.length > 0) {
-                        console.log('以下技能已跳过（非失败）：');
+                        console.log(
+                            'The following skills were skipped (not failures):'
+                        );
                         skipped.forEach((item) => {
                             console.log(
                                 `  - ${item.skillName} [${item.status}]: ${item.error}`
@@ -1501,13 +1510,13 @@ export async function cli(): Promise<void> {
                             skipped.some((item) => item.status === 'stale')
                         ) {
                             console.log(
-                                '提示: 执行 getskill update --all --prune 可清理索引中已下架技能的失效记录。'
+                                'Hint: run getskill update --all --prune to clean up stale records of skills removed from the index.'
                             );
                         }
                     }
 
                     if (failed.length > 0) {
-                        console.log('以下技能更新失败：');
+                        console.log('The following skills failed to update:');
                         failed.forEach((item) => {
                             console.log(
                                 `  - ${item.skillName} [${item.code}]: ${item.error}`
@@ -1515,13 +1524,27 @@ export async function cli(): Promise<void> {
                         });
                         process.exitCode = 1;
                     }
+                    if (anyUpdated) {
+                        if (reload?.command) {
+                            console.log(
+                                `Reload command: ${reload.command}${
+                                    reload.attempted
+                                        ? reload.ok
+                                            ? ' (executed)'
+                                            : ' (execution failed; run it manually)'
+                                        : ''
+                                }`
+                            );
+                        }
+                        printMaintenanceHint();
+                    }
                     break;
                 }
 
                 if (restArgs.length === 0) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '请提供技能名称。用法: getskill update <技能名称> [更多技能名称...] 或 getskill update --all'
+                        'Provide a skill name. Usage: getskill update <skill> [more skills...] or getskill update --all'
                     );
                 }
                 const requestedVersion =
@@ -1531,7 +1554,7 @@ export async function cli(): Promise<void> {
                 if (restArgs.length > 1 && requestedVersion) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '批量更新不支持 --version（各技能版本不同），请逐个更新'
+                        'Batch update does not support --version (skills have different versions); update them one by one'
                     );
                 }
                 errorSkill = restArgs[0];
@@ -1624,15 +1647,16 @@ export async function cli(): Promise<void> {
                         });
                     } else {
                         console.log(
-                            `\n批量更新完成: ${results.length - failed}/${results.length} 成功。`
+                            `\nBatch update complete: ${results.length - failed}/${results.length} succeeded.`
                         );
                         results.forEach((item) => {
                             console.log(
                                 item.ok
                                     ? `  - ${item.skill}: ${item.status} (v${item.version ?? 'unknown'})`
-                                    : `  - ${item.skill}: 失败 (${JSON.stringify(item.error)})`
+                                    : `  - ${item.skill}: failed (${JSON.stringify(item.error)})`
                             );
                         });
+                        printMaintenanceHint();
                     }
                     if (failed > 0) {
                         process.exitCode = 1;
@@ -1668,24 +1692,25 @@ export async function cli(): Promise<void> {
 
                 if (result.upToDate) {
                     console.log(
-                        `\n技能已是最新版本 (v${result.version || 'unknown'})，无需更新。`
+                        `\nSkill is already up to date (v${result.version || 'unknown'}); no update needed.`
                     );
                     break;
                 }
 
                 console.log(
-                    `\n目标 Agent: ${getAgentName()} (${getAgentLabel()})`
+                    `\nTarget agent: ${getAgentName()} (${getAgentLabel()})`
                 );
-                console.log('技能已更新到 skills 目录:');
+                console.log('Skill updated in the skills directory:');
                 result.files.forEach((file) => console.log(`  - ${file}`));
                 if (result.version) {
-                    console.log(`当前版本: ${result.version}`);
+                    console.log(`Current version: ${result.version}`);
                 }
                 if (result.localModified) {
                     console.log(
-                        '注意: 覆盖前的本地内容与安装记录不一致，本地改动已被覆盖。'
+                        'Note: local content differed from the install record before overwrite; local changes have been overwritten.'
                     );
                 }
+                printMaintenanceHint();
                 break;
             }
 
@@ -1693,7 +1718,7 @@ export async function cli(): Promise<void> {
                 if (restArgs.length === 0) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '请提供技能名称。用法: getskill uninstall <技能名称> [更多技能名称...] [--keep-cache]'
+                        'Provide a skill name. Usage: getskill uninstall <skill> [more skills...] [--keep-cache]'
                     );
                 }
                 errorSkill = restArgs[0];
@@ -1703,6 +1728,9 @@ export async function cli(): Promise<void> {
                 };
 
                 if (options['dry-run'] === true) {
+                    // 与真实 uninstall/install/update dry-run 对齐的门禁，
+                    // 避免“预演通过、执行被拒”的误导
+                    assertExplicitSkillsDir();
                     const plans = restArgs.map((name) => {
                         try {
                             const info = getInstalledSkillInfo(name);
@@ -1736,7 +1764,7 @@ export async function cli(): Promise<void> {
                                     ? {
                                           error: {
                                               code: 'UNMANAGED_SKILL',
-                                              message: `技能目录 ${info.skillDir} 不由 getskill 管理（无安装记录），需 --force 才会删除`
+                                              message: `Skill directory ${info.skillDir} is not managed by getskill (no install record); --force is required to delete it`
                                           }
                                       }
                                     : {})
@@ -1806,13 +1834,13 @@ export async function cli(): Promise<void> {
                         });
                     } else {
                         console.log(
-                            `\n批量卸载完成: ${results.length - failed}/${results.length} 成功。`
+                            `\nBatch uninstall complete: ${results.length - failed}/${results.length} succeeded.`
                         );
                         results.forEach((item) => {
                             console.log(
                                 item.ok
                                     ? `  - ${item.skill}: ${item.status}`
-                                    : `  - ${item.skill}: 失败 (${JSON.stringify(item.error)})`
+                                    : `  - ${item.skill}: failed (${JSON.stringify(item.error)})`
                             );
                         });
                     }
@@ -1844,16 +1872,16 @@ export async function cli(): Promise<void> {
 
                 if (!removed) {
                     console.log(
-                        `\n技能 ${result.localSkillName} 未安装（技能目录与缓存均不存在），无需卸载。`
+                        `\nSkill ${result.localSkillName} is not installed (neither skill directory nor cache exists); nothing to uninstall.`
                     );
                     break;
                 }
-                console.log('\n卸载结果:');
+                console.log('\nUninstall result:');
                 console.log(
-                    `  技能目录: ${result.removedInstall ? '已删除' : '不存在'}`
+                    `  Skill directory: ${result.removedInstall ? 'removed' : 'did not exist'}`
                 );
                 console.log(
-                    `  缓存仓库: ${result.removedCache ? '已删除' : '保留或不存在'}`
+                    `  Cached repository: ${result.removedCache ? 'removed' : 'kept or did not exist'}`
                 );
                 break;
             }
@@ -1862,13 +1890,13 @@ export async function cli(): Promise<void> {
                 if (!restArgs[0]) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '请提供技能名称。用法: getskill inspect <技能名称>'
+                        'Provide a skill name. Usage: getskill inspect <skill>'
                     );
                 }
                 if (restArgs.length > 1) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        `inspect 只接受一个技能名称（收到多余参数: ${restArgs.slice(1).join(' ')}）；批量查看请用 getskill list --json`
+                        `inspect accepts a single skill name (extra arguments: ${restArgs.slice(1).join(' ')}); for a batch view use getskill list --json`
                     );
                 }
                 errorSkill = restArgs[0];
@@ -1882,31 +1910,31 @@ export async function cli(): Promise<void> {
                     });
                     break;
                 }
-                console.log(`技能名称: ${info.skillName}`);
-                console.log(`本地目录: ${info.localSkillName}`);
-                console.log(`目标 Agent: ${info.agent} (${info.agentLabel})`);
-                console.log(`已安装: ${info.installed ? '是' : '否'}`);
-                console.log(`已缓存: ${info.cached ? '是' : '否'}`);
-                console.log(`技能路径: ${info.skillDir}`);
-                console.log(`技能目录: ${info.skillsDir}`);
-                console.log(`缓存目录: ${info.cacheDir}`);
-                console.log(`解压路径: ${info.repoPath}`);
+                console.log(`Skill name: ${info.skillName}`);
+                console.log(`Local directory: ${info.localSkillName}`);
+                console.log(`Target agent: ${info.agent} (${info.agentLabel})`);
+                console.log(`Installed: ${info.installed ? 'yes' : 'no'}`);
+                console.log(`Cached: ${info.cached ? 'yes' : 'no'}`);
+                console.log(`Skill path: ${info.skillDir}`);
+                console.log(`Skills directory: ${info.skillsDir}`);
+                console.log(`Cache directory: ${info.cacheDir}`);
+                console.log(`Extraction path: ${info.repoPath}`);
 
                 if (info.state) {
                     console.log(
-                        `最后动作: ${info.state.lastAction || 'unknown'}`
+                        `Last action: ${info.state.lastAction || 'unknown'}`
                     );
                     console.log(
-                        `安装时间: ${info.state.installedAt || 'unknown'}`
+                        `Installed at: ${info.state.installedAt || 'unknown'}`
                     );
                     console.log(
-                        `更新时间: ${info.state.updatedAt || 'unknown'}`
+                        `Updated at: ${info.state.updatedAt || 'unknown'}`
                     );
                     console.log(
-                        `版本: ${info.state.version || info.state.gitCommitHash || 'unknown'}`
+                        `Version: ${info.state.version || info.state.gitCommitHash || 'unknown'}`
                     );
                 } else {
-                    console.log('状态文件中暂无该技能记录。');
+                    console.log('No record for this skill in the state file.');
                 }
                 break;
             }
@@ -1926,105 +1954,49 @@ export async function cli(): Promise<void> {
                     break;
                 }
                 console.log(
-                    `本地已安装的技能 (${skills.length}) · Agent: ${getAgentName()} · 目录: ${getSkillsDirectory()}`
+                    `Locally installed skills (${skills.length}) · Agent: ${getAgentName()} · Directory: ${getSkillsDirectory()}`
                 );
                 skills.forEach((skill, index) => {
                     console.log(
-                        `${index + 1}. ${skill.name}${skill.version ? ` (v${skill.version})` : ''}${skill.managed ? '' : ' [未管理]'}`
+                        `${index + 1}. ${skill.name}${skill.version ? ` (v${skill.version})` : ''}${skill.managed ? '' : ' [unmanaged]'}`
                     );
                 });
                 break;
             }
 
             case 'status': {
-                const config = getConfigSummary();
-                const cacheInfo = peekSkillsIndexCache();
-                const skills = listLocalSkillsDetailed();
-                const state = readInstallState();
-                const staleRecords = Object.values(state.skills)
-                    .filter(recordMatchesCurrentSkillsDir)
-                    .filter(
-                        (record) =>
-                            record.installDir &&
-                            !fs.existsSync(record.installDir)
-                    )
-                    .map(
-                        (record) =>
-                            record.inputSkillName || record.localSkillName
-                    );
-                const lockPath = `${getStateFilePath()}.lock`;
-                const stateLocked = fs.existsSync(lockPath);
-                let lockPid: number | null = null;
-                let lockStale = false;
-                if (stateLocked) {
-                    try {
-                        const lockStat = fs.statSync(lockPath);
-                        lockStale =
-                            Date.now() - lockStat.mtimeMs > STATE_LOCK_STALE_MS;
-                        const pid = Number(
-                            fs.readFileSync(lockPath, 'utf8').trim()
-                        );
-                        lockPid = Number.isInteger(pid) && pid > 0 ? pid : null;
-                    } catch {
-                        // 锁文件不可读时仅报告占用状态
-                    }
-                }
-                const indexStatus = cacheInfo
-                    ? { exists: true, ...cacheInfo }
-                    : {
-                          exists: false,
-                          fetched_at: null,
-                          skill_count: 0,
-                          stale: true,
-                          hash: null
-                      };
-
+                const summary = collectStatus();
                 if (json) {
-                    printJson({
-                        command: 'status',
-                        cli_version: getCliVersion(),
-                        agent: config.agent,
-                        agent_label: config.agentLabel,
-                        skills_dir: config.skillsDir,
-                        skills_dir_source: config.sources.skillsDir,
-                        explicit_target: config.sources.skillsDir !== 'detect',
-                        base_url: config.baseUrl,
-                        config_file: config.configFile,
-                        state_file: config.stateFile,
-                        restart_command: config.restartCommand,
-                        index: indexStatus,
-                        installed: { count: skills.length, skills },
-                        stale_records: staleRecords,
-                        state_locked: stateLocked,
-                        lock_pid: lockPid,
-                        lock_stale: lockStale
-                    });
+                    printJson(buildStatusPayload(summary));
                     break;
                 }
 
+                const { config, index, skills, staleRecords } = summary;
+                const { stateLocked, lockPid, lockStale } = summary;
                 console.log(`Agent: ${config.agent} (${config.agentLabel})`);
                 console.log(
-                    `技能目录: ${config.skillsDir} (${CONFIG_SOURCE_LABELS[config.sources.skillsDir] || config.sources.skillsDir})`
+                    `Skills directory: ${config.skillsDir} (${CONFIG_SOURCE_LABELS[config.sources.skillsDir] || config.sources.skillsDir})`
                 );
                 console.log(
-                    `安装门禁: ${config.sources.skillsDir !== 'detect' ? '已显式指定，可安装/卸载' : '仅自动识别，安装/卸载会被拒绝（先 config set agent 或 skills-dir）'}`
+                    `Install gate: ${config.sources.skillsDir !== 'detect' ? 'explicitly configured; install/uninstall allowed' : 'auto-detected only; install/uninstall will be refused (run config set agent or skills-dir first)'}`
                 );
+                console.log(`Cache directory: ${config.cacheDir}`);
                 console.log(
-                    `索引缓存: ${cacheInfo ? `${cacheInfo.skill_count} 个技能，抓取于 ${cacheInfo.fetched_at}${cacheInfo.hash ? `，哈希 ${cacheInfo.hash}` : ''}${cacheInfo.stale ? '（已过期）' : ''}` : '不存在（首次 search/index 时下载）'}`
+                    `Index cache: ${index.exists ? `${index.skill_count} skills, fetched at ${index.fetched_at}${index.hash ? `, hash ${index.hash}` : ''}${index.stale ? ' (stale)' : ''}` : 'not present (downloaded on first search/index)'}`
                 );
-                console.log(`已安装技能: ${skills.length} 个`);
+                console.log(`Installed skills: ${skills.length}`);
                 skills.forEach((skill) => {
                     console.log(
-                        `  - ${skill.name}${skill.version ? ` (v${skill.version})` : ''}${skill.managed ? '' : ' [未管理]'}`
+                        `  - ${skill.name}${skill.version ? ` (v${skill.version})` : ''}${skill.managed ? '' : ' [unmanaged]'}`
                     );
                 });
                 if (staleRecords.length > 0) {
                     console.log(
-                        `失效记录（目录已被手动删除）: ${staleRecords.join(', ')}`
+                        `Stale records (directories deleted manually): ${staleRecords.join(', ')}`
                     );
                 }
                 console.log(
-                    `状态锁: ${stateLocked ? `被占用${lockPid ? ` (pid ${lockPid})` : ''}${lockStale ? '（疑似残留，超过 30 秒将自动回收）' : ''}` : '空闲'}`
+                    `State lock: ${stateLocked ? `held${lockPid ? ` (pid ${lockPid})` : ''}${lockStale ? ' (possibly stale; auto-reclaimed after 30 seconds)' : ''}` : 'free'}`
                 );
                 break;
             }
@@ -2035,7 +2007,7 @@ export async function cli(): Promise<void> {
                 if (options.categories) {
                     const counts = new Map<string, number>();
                     entries.forEach((entry) => {
-                        const category = entry.category || '未分类';
+                        const category = entry.category || 'uncategorized';
                         counts.set(category, (counts.get(category) || 0) + 1);
                     });
                     const categories = Array.from(counts.entries())
@@ -2056,14 +2028,14 @@ export async function cli(): Promise<void> {
                     }
 
                     console.log(
-                        `技能索引共 ${entries.length} 个技能，${categories.length} 个分类:\n`
+                        `Skills index: ${entries.length} skills in ${categories.length} categories:\n`
                     );
                     categories.forEach((item) => {
                         console.log(`  ${item.category} (${item.count})`);
                     });
                     console.log('');
                     console.log(
-                        '浏览分类: getskill index --category <分类> --json'
+                        'Browse a category: getskill index --category <category> --json'
                     );
                     break;
                 }
@@ -2072,8 +2044,9 @@ export async function cli(): Promise<void> {
                 const filtered = categoryFilter
                     ? entries.filter(
                           (entry) =>
-                              (entry.category || '未分类').toLowerCase() ===
-                              categoryFilter.toLowerCase()
+                              (
+                                  entry.category || 'uncategorized'
+                              ).toLowerCase() === categoryFilter.toLowerCase()
                       )
                     : entries;
                 const limit = positiveIntOption(options, 'limit') ?? 100;
@@ -2085,7 +2058,7 @@ export async function cli(): Promise<void> {
                         name: entry.id,
                         description: truncateText(entry.description || '', 120),
                         version: entry.version || 'unknown',
-                        category: entry.category || '未分类'
+                        category: entry.category || 'uncategorized'
                     }));
                 const hasMore = start + pageItems.length < filtered.length;
 
@@ -2098,15 +2071,16 @@ export async function cli(): Promise<void> {
                         page,
                         limit,
                         count: pageItems.length,
+                        has_more: hasMore,
                         skills: pageItems,
                         index: getSkillsIndexMeta()
                     };
                     if (pageItems.length === 0 && categoryFilter) {
-                        payload.message = `分类 "${categoryFilter}" 下没有技能`;
+                        payload.message = `No skills in category "${categoryFilter}"`;
                         const similar = [
                             ...new Set(
                                 entries.map(
-                                    (entry) => entry.category || '未分类'
+                                    (entry) => entry.category || 'uncategorized'
                                 )
                             )
                         ].filter((category) =>
@@ -2115,12 +2089,12 @@ export async function cli(): Promise<void> {
                                 .includes(categoryFilter.toLowerCase())
                         );
                         payload.hint = similar.length
-                            ? `相近分类: ${similar.slice(0, 5).join(', ')}；用 getskill index --categories 查看全部分类名称`
-                            : '用 getskill index --categories 查看全部分类名称';
+                            ? `Similar categories: ${similar.slice(0, 5).join(', ')}; run getskill index --categories to see all category names`
+                            : 'Run getskill index --categories to see all category names';
                     } else if (hasMore) {
-                        payload.hint = `还有更多结果: 使用 --page ${
+                        payload.hint = `More results available: use --page ${
                             page + 1
-                        } 翻页，或 --category <分类> 缩小范围`;
+                        } to paginate, or --category <category> to narrow down`;
                     }
                     printJson(payload);
                     break;
@@ -2129,23 +2103,23 @@ export async function cli(): Promise<void> {
                 if (pageItems.length === 0) {
                     console.log(
                         categoryFilter
-                            ? `分类 "${categoryFilter}" 下没有技能。`
-                            : '技能索引为空。'
+                            ? `No skills in category "${categoryFilter}".`
+                            : 'The skills index is empty.'
                     );
                     if (categoryFilter) {
                         console.log(
-                            '提示: getskill index --categories 查看全部分类名称'
+                            'Hint: run getskill index --categories to see all category names'
                         );
                     }
                     break;
                 }
 
                 console.log(
-                    `技能索引 (${
-                        categoryFilter ? `分类: ${categoryFilter}，` : ''
-                    }共 ${filtered.length} 个，第 ${page} 页显示 ${
+                    `Skills index (${
+                        categoryFilter ? `category: ${categoryFilter}, ` : ''
+                    }${filtered.length} total, page ${page} showing ${
                         pageItems.length
-                    } 个):\n`
+                    }):\n`
                 );
                 pageItems.forEach((item, index) => {
                     console.log(
@@ -2158,7 +2132,7 @@ export async function cli(): Promise<void> {
                 if (hasMore) {
                     console.log('');
                     console.log(
-                        `更多结果: getskill index --page ${page + 1}${
+                        `More results: getskill index --page ${page + 1}${
                             categoryFilter
                                 ? ` --category ${categoryFilter}`
                                 : ''
@@ -2181,13 +2155,13 @@ export async function cli(): Promise<void> {
                 if (!skillName) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        '请提供技能名称。用法: getskill show <技能名称> [--json]'
+                        'Provide a skill name. Usage: getskill show <skill> [--json]'
                     );
                 }
                 if (restArgs.length > 1) {
                     throw new GetSkillError(
                         'INVALID_ARGS',
-                        `show 只接受一个技能名称（收到多余参数: ${restArgs.slice(1).join(' ')}）`
+                        `show accepts a single skill name (extra arguments: ${restArgs.slice(1).join(' ')})`
                     );
                 }
                 errorSkill = skillName;
@@ -2196,11 +2170,11 @@ export async function cli(): Promise<void> {
                 if (!entry) {
                     throw new GetSkillError(
                         'SKILL_NOT_FOUND',
-                        `技能不存在: ${skillName}，请先使用 getskill search <关键词> 查询可用技能`
+                        `Skill not found: ${skillName}. Run getskill search <keyword> to list available skills`
                     );
                 }
 
-                let markdown = await fetchSkillMarkdown(skillName);
+                let markdown = await fetchSkillMarkdown(skillName, entry);
                 let source: 'remote' | 'local' | null = markdown
                     ? 'remote'
                     : null;
@@ -2229,24 +2203,24 @@ export async function cli(): Promise<void> {
                     };
                     if (!markdown) {
                         payload.hint =
-                            '站点未提供 SKILL.md 预览且本地无副本；可执行 getskill install <技能名称> 后在技能目录查看 SKILL.md';
+                            'The site does not provide a SKILL.md preview and no local copy exists; run getskill install <skill> and read SKILL.md in the skill directory';
                     }
                     printJson(payload);
                     break;
                 }
 
                 console.log(
-                    `技能: ${entry.id} (v${entry.version || 'unknown'})`
+                    `Skill: ${entry.id} (v${entry.version || 'unknown'})`
                 );
                 if (entry.description) {
-                    console.log(`描述: ${entry.description}`);
+                    console.log(`Description: ${entry.description}`);
                 }
                 console.log('');
                 if (markdown) {
                     console.log(markdown);
                 } else {
                     console.log(
-                        '站点未提供 SKILL.md 预览且本地无副本；可执行 getskill install <技能名称> 后在技能目录查看 SKILL.md。'
+                        'The site does not provide a SKILL.md preview and no local copy exists; run getskill install <skill> and read SKILL.md in the skill directory.'
                     );
                 }
                 break;
@@ -2277,10 +2251,22 @@ export async function cli(): Promise<void> {
                 handleConfigCommand(restArgs, json);
                 break;
 
+            case 'mcp':
+                // MCP stdio server 天然输出 JSON-RPC，无需 --json；
+                // 进程常驻直到 stdin 结束，stdout 纯净由 runMcpServer 保证
+                await runMcpServer(getCliVersion());
+                break;
+
             case 'clean': {
                 const cacheDir = getSkillsCacheDirectory();
                 const keepIndex = options['keep-index'] === true;
                 const removed: string[] = [];
+                // --keep-index 保留的索引缓存文件（含旧版 skills-index.json，避免误删离线可用的旧缓存）
+                const indexCacheFiles = new Set([
+                    'skills.json',
+                    'skills-hash.json',
+                    'skills-index.json'
+                ]);
 
                 // H8：缓存目录等于或包含技能目录时拒绝清理，
                 // 防止 cache-dir 误配置导致 clean 删掉已安装技能
@@ -2289,7 +2275,7 @@ export async function cli(): Promise<void> {
                     if (isPathWithin(dir, skillsDir)) {
                         throw new GetSkillError(
                             'INVALID_ARGS',
-                            `缓存目录 ${dir} 等于或包含技能目录 ${skillsDir}，为避免误删已安装技能已拒绝清理；请用 getskill config set cache-dir <独立目录> 调整后重试`
+                            `Cache directory ${dir} equals or contains the skills directory ${skillsDir}; cleanup refused to protect installed skills. Set a separate directory with getskill config set cache-dir <dir> and retry`
                         );
                     }
                 };
@@ -2305,7 +2291,7 @@ export async function cli(): Promise<void> {
                     if (fs.existsSync(cacheDir)) {
                         if (keepIndex) {
                             fs.readdirSync(cacheDir).forEach((entryName) => {
-                                if (entryName !== 'skills-index.json') {
+                                if (!indexCacheFiles.has(entryName)) {
                                     wouldRemove.push(
                                         path.join(cacheDir, entryName)
                                     );
@@ -2329,9 +2315,11 @@ export async function cli(): Promise<void> {
                             cache_dir: cacheDir
                         });
                     } else {
-                        console.log('[dry-run] clean 预演（未执行任何删除）:');
+                        console.log(
+                            '[dry-run] clean preview (nothing was deleted):'
+                        );
                         if (wouldRemove.length === 0) {
-                            console.log('  （无可清理的缓存）');
+                            console.log('  (no cache to clean)');
                         } else {
                             wouldRemove.forEach((dir) =>
                                 console.log(`  - ${dir}`)
@@ -2345,7 +2333,7 @@ export async function cli(): Promise<void> {
                     if (keepIndex) {
                         // 保留索引缓存，只清理技能包缓存
                         fs.readdirSync(cacheDir).forEach((entryName) => {
-                            if (entryName === 'skills-index.json') {
+                            if (indexCacheFiles.has(entryName)) {
                                 return;
                             }
                             fs.rmSync(path.join(cacheDir, entryName), {
@@ -2353,7 +2341,9 @@ export async function cli(): Promise<void> {
                                 force: true
                             });
                         });
-                        removed.push(`${cacheDir} (保留 skills-index.json)`);
+                        removed.push(
+                            `${cacheDir} (kept skills.json / skills-hash.json)`
+                        );
                     } else {
                         fs.rmSync(cacheDir, { recursive: true, force: true });
                         removed.push(cacheDir);
@@ -2378,14 +2368,16 @@ export async function cli(): Promise<void> {
                 }
 
                 if (removed.length === 0) {
-                    console.log('缓存目录不存在');
+                    console.log('Cache directory does not exist');
                 } else {
-                    removed.forEach((dir) => console.log(`已清理: ${dir}`));
+                    removed.forEach((dir) => console.log(`Cleaned: ${dir}`));
                     if (keepIndex) {
-                        console.log('已保留索引缓存 skills-index.json');
+                        console.log(
+                            'Kept index cache skills.json / skills-hash.json'
+                        );
                     } else {
                         console.log(
-                            '提示: 索引缓存一并清理，下次 search/index 会重新下载；如需保留请加 --keep-index'
+                            'Hint: the index cache was cleaned too; the next search/index will re-download it. Add --keep-index to keep it'
                         );
                     }
                 }
@@ -2396,13 +2388,13 @@ export async function cli(): Promise<void> {
                 const suggestion = suggestCommand(command);
                 throw new GetSkillError(
                     'INVALID_ARGS',
-                    `未知命令: ${command}${suggestion ? `（是否想执行 getskill ${suggestion}？）` : ''}。使用 getskill --help 查看全部命令`
+                    `Unknown command: ${command}${suggestion ? ` (did you mean getskill ${suggestion}?)` : ''}. Run getskill --help to see all commands`
                 );
             }
         }
     } catch (error) {
         const message = errorMessage(error);
-        logger.error('执行命令时出错:', message);
+        logger.error('Error while running the command:', message);
         // 解析阶段抛错时 options 尚未赋值，需回退扫描原始参数识别 --json
         const jsonRequested =
             options.json === true ||
@@ -2428,6 +2420,7 @@ export async function cli(): Promise<void> {
 }
 
 export {
+    getCliVersion,
     searchSkills,
     downloadSkill,
     updateSkill,

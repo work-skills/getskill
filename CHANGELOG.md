@@ -2,6 +2,116 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.8.0] - 2026-12-27
+
+### Added
+
+- **MCP stdio server (`getskill mcp`)**: zero-dependency, hand-written Model Context Protocol server (JSON-RPC 2.0, line-delimited JSON over stdin/stdout; no `@modelcontextprotocol/sdk`). Exposes five tools — `getskill_search` (candidates only, never auto-installs), `getskill_show` (full SKILL.md, remote first with local fallback), `getskill_install`, `getskill_update` (single or `all: true`), `getskill_status` — all reusing the exact CLI logic and gates, including the fail-closed `TARGET_NOT_CONFIGURED` install gate. stdout carries only protocol responses (progress logs redirected to stderr); business failures return `isError: true` with the standard error envelope; clean exit on stdin close. Supports protocol versions `2025-06-18` / `2025-03-26` / `2024-11-05` (echoed back, otherwise defaults to `2025-06-18`). Both READMEs document Claude Code / Claude Desktop / Cursor setup and the read-only hosted endpoint `https://getskill.bot/api/mcp`
+- **`habit_skill` nudge in install/update success envelopes**: when the installed/updated skill is not `search-skills-first` and that habit skill is not installed yet, envelopes gain `habit_skill: { id, command, why }` suggesting `getskill install search-skills-first --json` so skill-search becomes a permanent habit; text mode prints the same tip after a successful install. Purely additive — no existing field semantics changed
+
+## [3.7.4] - 2026-12-26
+
+### Changed
+
+- **Registry promotion metadata**: npm `homepage` now points to https://getskill.bot (the registry itself); keywords expanded (`claude-skills`, `skill-registry`, `skill-store`, `gemini-cli`, `copilot-cli`, `qwen-code`, `opencode`, `markdown`) for discoverability
+- Both READMEs gain a "Quick start (30 seconds)" section (search → install `search-skills-first` habit skill → install any skill) and links to the new agent-skills guide (en/zh) and the site's `llms.txt`
+
+## [3.7.3] - 2026-12-07
+
+### Added
+
+- **CLI User-Agent on all HTTP requests**: index/manifest fetches and skill ZIP downloads now send `getskill-cli/<version> (+https://getskill.bot)` (previously no User-Agent was set). getskill.bot's download statistics use this to attribute installs to the `cli` channel, distinct from browser (`web`) and agent/script (`agent`) downloads; counting rules are unchanged (one count per IP × skill × UTC day, download behavior unaffected)
+
+## [3.7.2] - 2026-12-05
+
+### Changed
+
+- **Index URL display follows the site's versioned layout**: getskill.bot no longer serves `/data/skills.json` (the path now returns the SPA fallback HTML); the CLI already downloads the index from the versioned path advertised by `manifest.json` (`/v/<hash>/skills.json`), and now the help footer, empty-search text guidance (`Online index:`) and the `search --json` `index_url` field show that actual resolved URL instead of the stale fixed path (`getResolvedSkillsIndexUrl`; the legacy `/data/skills.json` remains only as the fallback for old custom sources without a manifest)
+- Docs aligned with the new layout: both READMEs, EXAMPLES, architecture doc, and the meta-skill `SKILL.md` describe the index as `manifest.json` → `/v/<hash>/skills.json`
+
+### Fixed
+
+- **HTML index responses are rejected**: `downloadSkillsIndex` now refuses SPA fallback / error-page HTML bodies with a clear error (same guard as `fetchSkillMarkdown`) instead of failing with a confusing JSON parse error when an index path no longer exists on the site
+
+### Tests
+
+- New unit tests: resolved versioned index URL exposure, HTML (SPA fallback) index rejection (146 unit tests total)
+
+## [3.7.1] - 2026-12-05
+
+### Changed
+
+- **Registry domain migration**: the default skill registry moved from `getskill.work` to `getskill.bot` — `DEFAULT_BASE_URL` is now `https://getskill.bot`; search, index browsing, skill preview, and ZIP downloads all use the new domain (same static hosting layout: `manifest.json` / `/v/<hash>/skills.json` / `/skills/<id>.zip`)
+- Docs updated to the new domain: both READMEs, EXAMPLES, architecture doc, and the meta-skill `SKILL.md`; CLI help header now shows `getskill.bot`
+- Users who previously saved a custom `base-url` pointing at the old domain can switch with `getskill config set base-url https://getskill.bot` (or `config unset base-url` to fall back to the new default)
+- Package author metadata and LICENSE copyright updated from `workskills.store` to `getskill.bot` (the npm package name `@workskills/getskill` is unchanged)
+
+### Fixed
+
+- **Download origin policy trusts index subdomains**: `getskill.bot` serves skill ZIPs via a redirect to its storage subdomain `zip.getskill.bot`, which the strict same-origin policy (H6/H7) refused; package URLs and every redirect hop now also accept subdomains of the index host when protocol and port match (dot-boundary suffix check rejects lookalike hosts such as `evilgetskill.bot`; HTTPS→HTTP downgrade and other cross-origin targets are still refused, `GETSKILL_ALLOW_CROSS_ORIGIN=1` opt-out unchanged)
+
+## [3.7.0] - 2026-11-24
+
+### Changed
+
+- **English CLI text output**: all text-mode output is now English — help, search/install/update/uninstall/inspect/list/status/path/agents/config/clean results, progress logs, warnings, hints, dry-run plans, and the post-task maintenance hint; error messages are English in both text mode and `--json` envelopes (error codes and envelope field names are unchanged)
+- `--help --json` command table (`usage` / `description` / `exit_codes` / `json_contract`) is now English
+- JSON envelope message fields are now English: `next_step`, `maintenance.message` / `steps[].purpose` (step placeholder `<技能名称>` → `<skill>`), search/index `message` / `hint`, `update --all` skip reasons; the `index` fallback category label changed from `未分类` to `uncategorized`
+- Docs aligned with the actual output: README sample outputs match the CLI verbatim in both languages (the "samples are translated" note is removed), EXAMPLES output blocks show the real English output, and the meta-skill notes the English text mode
+
+### Tests
+
+- Unit-test assertions and smoke checks updated to the English messages (142 unit tests, 63 live smoke checks, all passing)
+
+## [3.6.2] - 2026-11-24
+
+### Changed
+
+- **English README fully translated**: all sample outputs (search / install / inspect / list / error envelope / `config get`) are now in English; a note clarifies that the CLI's text mode currently prints these messages in Chinese and that `--json` envelopes are language-neutral
+
+## [3.6.1] - 2026-11-24
+
+### Changed
+
+- **README translated to English**: `README.md` is now the English documentation; the original Chinese version is preserved as `README.zh-CN.md` (both shipped in the npm package and cross-linked via a language switcher)
+- [getskill.work](https://getskill.work) references in both READMEs are now hyperlinks, with the registry URL highlighted at the top
+
+## [3.6.0] - 2026-11-23
+
+### Added
+
+- **Post-task maintenance hint**: install/update envelopes (single and batch) now carry `maintenance` (`{ when: 'after_task', message, steps: [{ command, purpose }] }`) reminding the agent to run skill cleanup and CLI self-upgrade after finishing the user's task: `update --all`, `uninstall` one-off skills, `clean --keep-index`, and `npm i -g @workskills/getskill@latest` (verify with `getskill --version`); text mode prints the same hint after successful installs/updates
+- Meta-skill `SKILL.md` gains a "任务完成后：收尾维护" section documenting the post-task workflow
+- **`update --all` activation + maintenance signals**: the envelope now carries `reload_command` / `reloaded` / `maintenance` (previously only single install/update had them), and the reload hook (`restartAgentGateway`) is invoked once when any skill was actually updated — batch updates now load into the host agent just like single installs; text mode prints the reload result and the maintenance hint
+- **`index` list pagination parity**: list-mode envelopes now include `has_more` (symmetric with `search`, as the docs already claimed)
+- **`status` exposes `cache_dir`** (JSON and text) so agents can locate the cache for the post-task `clean` step without a separate `path` call
+
+### Fixed
+
+- **`uninstall --dry-run` target gate**: dry-run uninstall now enforces `TARGET_NOT_CONFIGURED` exactly like real uninstall and install/update dry-runs (previously a dry-run could "pass" while real execution was refused)
+- **`config get <unknown-key>` error code**: text mode threw a plain error (`UNKNOWN_ERROR`); it now throws `GetSkillError('INVALID_ARGS')`, consistent with the JSON path
+
+### Changed
+
+- **Fewer redundant index probes**: pre-resolved index entries are passed through install/update (`DownloadOptions.entry`) and `show` (`fetchSkillMarkdown(skillName, entry)`); `update --all` reuses the index it already fetched for every skill, and `update --all --dry-run` fetches the index once and plans offline via the new pure `matchSkillIndexEntry` helper. A fresh install/show now performs 1 manifest probe instead of 2; `update --all` performs 1 instead of N+1
+- `--help --json`: `update` usage lists `--force`; `json_contract` documents the `maintenance` hint and `search`/`index` pagination parity
+
+### Tests
+
+- New contract tests: `index` `has_more` pagination, `update --all` reload/maintenance envelope, `uninstall --dry-run` target gate, `config get` unknown key `INVALID_ARGS` in both modes, single-manifest-probe install assertion (142 unit tests total); live smoke extended to 63 checks (index `has_more`, `update --all` signals, `status.cache_dir`, uninstall dry-run gate, text-mode config error)
+
+## [3.5.0] - 2026-11-23
+
+### Changed
+
+- **Index cache file renamed to `skills.json`**: the local full-index cache is now `<cache-dir>/skills.json` (it always contained the full remote `skills.json` skills array; the old name `skills-index.json` was ambiguous with the site's compact index)
+- **Hash record split into `skills-hash.json`**: the manifest hash is stored in a separate `<cache-dir>/skills-hash.json` (`{ baseUrl, fetchedAt, hash }`) instead of being embedded in the index cache file; both files are written atomically (tmp+rename)
+- **Legacy migration**: an existing `skills-index.json` (hash embedded) is still read as a valid cache; after the next successful index write it is removed automatically. `clean --keep-index` preserves `skills.json`, `skills-hash.json` and the legacy file; `clean` / `clearSkillsIndexCache` remove all three
+
+### Tests
+
+- New unit tests: hash stored in `skills-hash.json` next to `skills.json`; legacy `skills-index.json` cache is reused without download and migrated (removed) on the next write; dry-run no-write assertion covers both new files
+
 ## [3.4.0] - 2026-11-23
 
 ### Changed

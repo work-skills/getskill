@@ -48,6 +48,7 @@ const COMMAND_NAMES = new Set([
     'config',
     'clean',
     'status',
+    'mcp',
     'help',
     'version'
 ]);
@@ -65,7 +66,7 @@ function parseBooleanValue(key: string, value: string): boolean {
     }
     throw new GetSkillError(
         'INVALID_ARGS',
-        `选项 --${key} 的值无效: ${value}（布尔开关接受 true/false/1/0/yes/no/on/off）`
+        `Invalid value for --${key}: ${value} (boolean flags accept true/false/1/0/yes/no/on/off)`
     );
 }
 
@@ -80,7 +81,9 @@ export function parseCommandOptions(rawArgs: string[]): {
     // 重复选项：后者生效，但给出告警避免 Agent 误以为两者都生效
     const setOption = (key: string, value: string | boolean): void => {
         if (Object.prototype.hasOwnProperty.call(options, key)) {
-            logger.warn(`选项 --${key} 重复出现，以最后一次的值为准`);
+            logger.warn(
+                `Option --${key} appears more than once; the last value wins`
+            );
         }
         options[key] = value;
     };
@@ -104,7 +107,7 @@ export function parseCommandOptions(rawArgs: string[]): {
         if (VALUE_FLAGS.has(key)) {
             throw new GetSkillError(
                 'INVALID_ARGS',
-                `选项 --${key} 缺少值。用法示例: --${key} <值>`
+                `Option --${key} requires a value. Usage: --${key} <value>`
             );
         }
         return { nextIndex: index };
@@ -141,7 +144,7 @@ export function parseCommandOptions(rawArgs: string[]): {
             if (!VALUE_FLAGS.has(key) && !OPTIONAL_VALUE_FLAGS.has(key)) {
                 throw new GetSkillError(
                     'INVALID_ARGS',
-                    `未知选项: --${key}。使用 getskill --help 查看可用参数`
+                    `Unknown option: --${key}. Run getskill --help to see available options`
                 );
             }
 
@@ -175,7 +178,7 @@ export function parseCommandOptions(rawArgs: string[]): {
 
         throw new GetSkillError(
             'INVALID_ARGS',
-            `未知选项: ${token}。使用 getskill --help 查看可用参数`
+            `Unknown option: ${token}. Run getskill --help to see available options`
         );
     }
 
@@ -194,14 +197,14 @@ export function positiveIntOption(
     if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `选项 --${key} 需要正整数（收到: ${String(value)}）`
+            `Option --${key} requires a positive integer (got: ${String(value)})`
         );
     }
     const parsed = Number(value.trim());
     if (!Number.isFinite(parsed) || parsed <= 0) {
         throw new GetSkillError(
             'INVALID_ARGS',
-            `选项 --${key} 需要大于 0 的整数（收到: ${value}）`
+            `Option --${key} requires an integer greater than 0 (got: ${value})`
         );
     }
     return parsed;

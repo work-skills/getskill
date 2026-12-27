@@ -2,6 +2,7 @@
 .*
 !.gitignore
 !.github/
+!.claude-plugin/
 !.eslintrc.cjs
 !.prettierrc.json
 !.prettierignore
